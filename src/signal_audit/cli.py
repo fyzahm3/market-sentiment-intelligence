@@ -22,7 +22,7 @@ from signal_audit.data.market import MarketData
 from signal_audit.data.sanity import FAILING_KINDS, check_prices
 from signal_audit.data.synthetic import synthetic_market
 from signal_audit.data.universe import load_universe
-from signal_audit.ledger import Ledger, LedgerError, OutcomeLog
+from signal_audit.ledger import Ledger, LedgerError, OutcomeLog, coverage
 from signal_audit.ledger.ledger import prediction_deadline
 from signal_audit.ledger.outcomes import (
     OUTCOME_COST_BPS,
@@ -487,6 +487,24 @@ def ledger_score(
         raise typer.Exit(code=1)
 
 
+_MAX_MISSED_SHOWN = 10
+
+
+def _print_coverage(book: Ledger) -> None:
+    """Informational only: a missed session is a fact, not tampering."""
+    for row in coverage(book.entries(), _now()):
+        label = f"{row.signal} ({row.universe or 'no universe'})"
+        console.print(
+            f"Coverage {label}: {row.recorded}/{row.sessions} sessions recorded "
+            f"({row.first} to {row.last})."
+        )
+        if row.missed:
+            shown = ", ".join(d.isoformat() for d in row.missed[:_MAX_MISSED_SHOWN])
+            more = len(row.missed) - _MAX_MISSED_SHOWN
+            extra = f" and {more} more" if more > 0 else ""
+            console.print(f"  Missed {len(row.missed)}: {shown}{extra}")
+
+
 @ledger_app.command("verify")
 def ledger_verify(
     path: Annotated[
@@ -512,6 +530,7 @@ def ledger_verify(
         console.print(f"[bold red]Ledger verification failed:[/bold red] {error}")
         raise typer.Exit(code=1) from error
     console.print(f"[green]Ledger intact:[/green] {count} entries verified.")
+    _print_coverage(Ledger(target))
 
     outcomes_path = outcomes or (settings.outcomes_path if path is None else None)
     if outcomes_path is None:

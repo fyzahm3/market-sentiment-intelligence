@@ -14,6 +14,7 @@ import datetime as dt
 import hashlib
 import json
 import os
+import time
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from importlib.metadata import PackageNotFoundError, version
@@ -98,10 +99,88 @@ def _yfinance_download(tickers: Sequence[str], start: str, end: str) -> pd.DataF
         progress=False,
         group_by="column",
         multi_level_index=True,
+        # Parallel downloads race on yfinance's SQLite cache ("database is locked").
+        threads=False,
     )
     if raw is None or raw.empty:
         raise RuntimeError("price download returned no rows")
     return cast(pd.DataFrame, raw)
+
+
+DOWNLOAD_ATTEMPTS = 3
+DOWNLOAD_BACKOFF_SECONDS: tuple[float, ...] = (2.0, 5.0)
+
+
+def _missing_tickers(raw: pd.DataFrame, tickers: Sequence[str]) -> list[str]:
+    """Tickers with no usable Open or Close column in ``raw`` (absent or all NaN)."""
+    if not isinstance(raw.columns, pd.MultiIndex):
+        return list(tickers)
+    fields = set(raw.columns.get_level_values(0))
+    if not {"Open", "Close"} <= fields:
+        return list(tickers)
+    opens = cast(pd.DataFrame, raw["Open"])
+    closes = cast(pd.DataFrame, raw["Close"])
+    return [
+        t
+        for t in tickers
+        if t not in opens.columns
+        or t not in closes.columns
+        or bool(opens[t].isna().all())
+        or bool(closes[t].isna().all())
+    ]
+
+
+def download_with_retry(
+    download: Download,
+    tickers: Sequence[str],
+    start: str,
+    end: str,
+    *,
+    attempts: int = DOWNLOAD_ATTEMPTS,
+    backoff: Sequence[float] = DOWNLOAD_BACKOFF_SECONDS,
+    sleep: Callable[[float], None] = time.sleep,
+) -> pd.DataFrame:
+    """Call ``download``, re-requesting only the tickers that came back missing.
+
+    A ticker is missing when its Open or Close column is absent or all NaN.
+    Up to ``attempts`` calls are made in total, sleeping ``backoff[i]`` seconds
+    before retry ``i`` (the last value repeats). Exceptions from ``download``
+    propagate untouched. If a ticker is still missing after the last attempt,
+    raises ``ValueError`` naming it and the number of attempts; nothing is
+    filled in. Returns one (field, ticker) frame holding every ticker.
+    """
+    if attempts < 1:
+        raise ValueError("attempts must be at least 1")
+    wanted = list(tickers)
+    opens: dict[str, pd.Series[Any]] = {}
+    closes: dict[str, pd.Series[Any]] = {}
+    pending = wanted
+    for attempt in range(1, attempts + 1):
+        if attempt > 1:
+            delay = backoff[min(attempt - 2, len(backoff) - 1)] if backoff else 0.0
+            sleep(delay)
+        raw = download(pending, start, end)
+        missing = _missing_tickers(raw, pending)
+        if not missing and attempt == 1:
+            return raw  # nothing to merge or retry
+        for t in pending:
+            if t not in missing:
+                opens[t] = cast(pd.DataFrame, raw["Open"])[t]
+                closes[t] = cast(pd.DataFrame, raw["Close"])[t]
+        pending = missing
+        if not pending:
+            break
+    if pending:
+        raise ValueError(
+            f"no price data returned for: {pending} after {attempts} download attempt(s)"
+        )
+    return pd.concat(
+        {
+            "Open": pd.concat(opens, axis=1)[wanted],
+            "Close": pd.concat(closes, axis=1)[wanted],
+        },
+        axis=1,
+    )
 
 
 def _yfinance_version() -> str:
@@ -113,9 +192,19 @@ def _yfinance_version() -> str:
         ) from exc
 
 
-def load_prices(tickers: Sequence[str], start: str, end: str) -> MarketData:
-    """Download split- and dividend-adjusted daily prices (``end`` is exclusive)."""
-    return frame_to_market(_yfinance_download(tickers, start, end), tickers)
+def load_prices(
+    tickers: Sequence[str],
+    start: str,
+    end: str,
+    *,
+    sleep: Callable[[float], None] = time.sleep,
+) -> MarketData:
+    """Download split- and dividend-adjusted daily prices (``end`` is exclusive).
+
+    Tickers that come back missing are re-requested (see ``download_with_retry``).
+    """
+    raw = download_with_retry(_yfinance_download, tickers, start, end, sleep=sleep)
+    return frame_to_market(raw, tickers)
 
 
 def prices_sha256(data: MarketData) -> str:
@@ -144,6 +233,7 @@ def load_prices_cached(
     download: Download | None = None,
     provider: str | None = None,
     provider_version: str | None = None,
+    sleep: Callable[[float], None] = time.sleep,
 ) -> tuple[MarketData, PriceSource]:
     """Load adjusted daily prices from the cache, downloading them on a miss.
 
@@ -158,6 +248,10 @@ def load_prices_cached(
     ``download`` replaces the yfinance call (for tests). When it is given,
     ``provider`` and ``provider_version`` name the real source; they default to
     ``"injected"`` and ``"unknown"`` so a substitute is never labelled yfinance.
+
+    Tickers missing from a download are re-requested, alone, up to three
+    attempts in all (``sleep`` is injectable so tests never wait); the digest
+    is of the final merged data.
     """
     wanted = sorted({str(t) for t in tickers})
     if len(wanted) != len(tickers):
@@ -186,7 +280,8 @@ def load_prices_cached(
         source_name = provider or "injected"
         source_version = provider_version or "unknown"
 
-    data = frame_to_market(fetch(wanted, start, end), wanted)
+    raw = download_with_retry(fetch, wanted, start, end, sleep=sleep)
+    data = frame_to_market(raw, wanted)
     source = PriceSource(
         provider=source_name,
         provider_version=source_version,

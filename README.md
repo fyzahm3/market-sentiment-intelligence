@@ -85,7 +85,7 @@ printed on the report card, and a tampered cache fails loudly.
 ## Live ledger
 
 A scheduled GitHub Actions job (`.github/workflows/ledger.yml`) runs on
-weekdays at 21:30 UTC, after the New York close. It:
+weekday evenings after the New York close. It:
 
 1. records the scores of `momentum` and `random` on
    `universes/us_sector_etfs.txt` for the session that just closed, using
@@ -101,6 +101,12 @@ hash of the line before it, each outcome names the prediction it scores by
 hash, and the git history timestamps every commit. A prediction made after the
 next open is refused. On a holiday there is no new session, so nothing is
 committed. `random` is there as a control: it should not beat chance.
+
+The job is scheduled several times a night, because GitHub delays scheduled
+runs and sometimes drops them; a repeat run finds the session already recorded
+and does nothing. A missed session is never back-filled. `sigaudit ledger
+verify` reports, for each signal, how many sessions were recorded and which were
+missed.
 
 Anyone can check that nothing has been edited, removed or back-dated:
 
