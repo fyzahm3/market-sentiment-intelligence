@@ -135,6 +135,43 @@ make site          # writes _site/
 `main` and after each Ledger run. If hash-chain verification fails, the site is
 still built and shows the failure instead of "verified".
 
+## Sentiment models (M5, groundwork)
+
+The code to score text with a sentiment model, turn the scores into a signal,
+check the model's training cutoff against the audit period, and evaluate a
+model on a labelled set exists. **No sentiment result has been produced yet**:
+no model has been evaluated and no sentiment signal has been audited.
+
+- Backends: FinBERT (`ProsusAI/finbert`, runs locally, free) and Claude
+  (official `anthropic` SDK, billed per call). Their dependencies are an
+  optional group, not installed by `make setup`:
+
+  ```bash
+  uv sync --group sentiment   # transformers, torch, anthropic
+  ```
+
+- A model whose dependencies or credentials are missing is skipped with a
+  `SKIPPED` message. Nothing is ever substituted for it.
+- Labelled set: not shipped. The intended set is Financial PhraseBank (Malo et
+  al. 2014, CC BY-NC-SA 3.0); obtain it yourself and save it as
+  `data/labelled/financial_phrasebank.csv` with `text,label` columns (labels
+  `positive`, `negative`, `neutral`). `data/labelled/` is gitignored.
+- Claude credentials: run `ant auth login` first (browser sign-in, no key), or
+  export `ANTHROPIC_API_KEY` in your shell. Never commit a key.
+- Cost: the Claude eval prints an estimated cost and stops; nothing is billed
+  until you rerun the same command with `--yes`. FinBERT downloads its weights
+  on first use.
+
+```bash
+make eval-sentiment   # FinBERT eval, then the Claude cost estimate
+uv run sigaudit eval-sentiment --labelled data/labelled/financial_phrasebank.csv \
+    --model claude --claude-model claude-haiku-5-5 --limit 200 --seed 0 --yes
+```
+
+Results go to `reports/sentiment/`. For a signal backed by a model, the report
+card carries a model cutoff check: if the audit period starts on or before the
+model's training cutoff, the verdict cannot be `EDGE_SURVIVES`.
+
 ## First real result
 
 The first real-price report is
@@ -157,6 +194,7 @@ universes/          ticker universe files, one per line
 reports/            committed report cards (Markdown and JSON)
 records/            forward ledger and outcomes, committed by the daily job
 data/labels/        small labelled datasets
+data/labelled/      labelled sentiment sets you supply (gitignored)
 data/cache/         downloaded prices (gitignored)
 legacy/             the earlier trading-bot version of this project, kept for reference
 ```

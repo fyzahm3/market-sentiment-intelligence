@@ -27,6 +27,11 @@ dev = [
     "pandas-stubs>=2.2",
 ]
 
+# Not installed by `uv sync --all-extras` (CI and the ledger job), so torch
+# stays out of those environments. Install with `uv sync --group sentiment`.
+[dependency-groups]
+sentiment = ["transformers>=4.40", "torch>=2.2", "anthropic>=1.0"]
+
 [project.scripts]
 sigaudit = "signal_audit.cli:app"
 
@@ -58,4 +63,9 @@ exclude = ["legacy/"]
 
 [[tool.mypy.overrides]]
 module = ["scipy.*", "yfinance.*", "exchange_calendars.*"]
+ignore_missing_imports = true
+
+# Optional sentiment backends (dependency group "sentiment"), imported lazily.
+[[tool.mypy.overrides]]
+module = ["transformers.*", "torch.*", "anthropic.*"]
 ignore_missing_imports = true

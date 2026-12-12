@@ -1,5 +1,5 @@
 .PHONY: setup test lint fmt typecheck check demo leak-suite report-momentum \
-	ledger-record ledger-score ledger-verify site
+	ledger-record ledger-score ledger-verify site eval-sentiment
 
 setup:
 	uv sync --all-extras
@@ -43,3 +43,11 @@ ledger-verify:
 
 site:
 	uv run sigaudit site build --out _site
+
+# Sentiment eval on a labelled set you supply (see README). Skips with a message
+# if the file or a model's dependencies/credentials are missing. Claude only
+# prints its cost estimate here; rerun that command with --yes to pay for it.
+LABELLED ?= data/labelled/financial_phrasebank.csv
+eval-sentiment:
+	uv run sigaudit eval-sentiment --labelled $(LABELLED) --model finbert
+	uv run sigaudit eval-sentiment --labelled $(LABELLED) --model claude

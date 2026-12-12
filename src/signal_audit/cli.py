@@ -4,10 +4,12 @@ from __future__ import annotations
 
 import datetime as dt
 import math
+import time
 from collections.abc import Callable
 from pathlib import Path
 from typing import Annotated
 
+import numpy as np
 import typer
 from rich.console import Console
 from rich.table import Table
@@ -30,6 +32,11 @@ from signal_audit.ledger.outcomes import (
     holding_window,
     score_entries,
 )
+from signal_audit.sentiment.base import ModelUnavailable, SentimentModel
+from signal_audit.sentiment.claude import DEFAULT_CLAUDE_MODEL, MODEL_CARDS, ClaudeModel
+from signal_audit.sentiment.eval import evaluate
+from signal_audit.sentiment.finbert import FinBertModel
+from signal_audit.sentiment.labelled import load_labelled, sample_docs
 from signal_audit.sessions import NEW_YORK, is_session, last_completed_session
 from signal_audit.signals.base import Signal, align_scores
 from signal_audit.signals.examples import MentionSpikeSignal, MomentumSignal, RandomSignal
@@ -576,6 +583,126 @@ def collect_reddit(
         console.print(f"[yellow]{summary.describe()}[/yellow]")
         return
     console.print(summary.describe())
+
+
+# Sentiment models for ``eval-sentiment``, keyed by --model. Each factory takes
+# the --claude-model value. Tests replace entries to inject a fixture model.
+SENTIMENT_MODELS: dict[str, Callable[[str], SentimentModel]] = {
+    "finbert": lambda _claude_model: FinBertModel(),
+    "claude": lambda claude_model: ClaudeModel(claude_model),
+}
+# Models that are billed per call; they need --yes after the estimate is shown.
+PAID_SENTIMENT_MODELS = frozenset({"claude"})
+
+
+@app.command("eval-sentiment")
+def eval_sentiment(
+    labelled: Annotated[
+        Path,
+        typer.Option(
+            dir_okay=False,
+            help="Labelled set: .csv with text,label columns or .jsonl with text/label keys. "
+            "Intended set: Financial PhraseBank (Malo et al. 2014, CC BY-NC-SA 3.0), which "
+            "you obtain yourself; this repository does not ship or download it.",
+        ),
+    ],
+    model: Annotated[str, typer.Option(help="Model to evaluate: finbert or claude.")],
+    claude_model: Annotated[
+        str, typer.Option(help=f"Claude model id: {', '.join(MODEL_CARDS)}.")
+    ] = DEFAULT_CLAUDE_MODEL,
+    limit: Annotated[
+        int | None, typer.Option(min=1, help="Evaluate a seeded random sample of N documents.")
+    ] = None,
+    seed: Annotated[int, typer.Option(help="Seed for --limit sampling.")] = 0,
+    out: Annotated[Path, typer.Option(help="Directory to write the eval report to.")] = Path(
+        "reports/sentiment"
+    ),
+    yes: Annotated[
+        bool, typer.Option("--yes", help="Confirm a paid run after the cost estimate.")
+    ] = False,
+) -> None:
+    """Accuracy, macro-F1, latency and cost of a sentiment model on a labelled set.
+
+    A missing labelled set or an unavailable model (dependency or credentials
+    missing) is skipped with a message and exit code 0; no report is written.
+    FinBERT runs locally (first use downloads its weights). Claude is billed
+    per call: the estimated cost is printed and the run needs --yes.
+    """
+    if model not in SENTIMENT_MODELS:
+        raise typer.BadParameter(
+            f"allowed: {', '.join(SENTIMENT_MODELS)}; got {model!r}.", param_hint="--model"
+        )
+    if model == "claude" and claude_model not in MODEL_CARDS:
+        raise typer.BadParameter(
+            f"allowed: {', '.join(MODEL_CARDS)}; got {claude_model!r}.",
+            param_hint="--claude-model",
+        )
+    if not labelled.is_file():
+        console.print(f"SKIPPED: labelled set not found at {labelled}; see README")
+        return
+    try:
+        docs = load_labelled(labelled)
+    except ValueError as exc:
+        raise typer.BadParameter(str(exc), param_hint="--labelled") from exc
+    docs = sample_docs(docs, limit, np.random.default_rng(seed))
+    texts = [d.text for d in docs]
+    label = claude_model if model == "claude" else model
+
+    try:
+        instance = SENTIMENT_MODELS[model](claude_model)
+    except ModelUnavailable as exc:
+        console.print(f"SKIPPED {label}: {exc.reason}")
+        return
+
+    estimate = instance.estimate_cost_usd(texts)
+    console.print(
+        f"{label} ({instance.model_id}) on {len(texts)} documents from {labelled}. "
+        f"Estimated cost: ${estimate:.4f}"
+    )
+    if (model in PAID_SENTIMENT_MODELS or estimate > 0) and not yes:
+        console.print("Not run: pass --yes to make the paid calls.")
+        return
+
+    started = time.perf_counter()
+    try:
+        results = instance.predict(texts)
+    except ModelUnavailable as exc:
+        console.print(f"SKIPPED {label}: {exc.reason}")
+        return
+    except Exception:
+        # A paid run that fails partway has still been billed: say how much
+        # before the error propagates. Nothing is written as a result.
+        console.print(
+            f"[bold red]{label} failed after {time.perf_counter() - started:.1f}s.[/bold red] "
+            f"Spend so far: ${instance.cost_usd:.4f}. "
+            f"API errors: {getattr(instance, 'api_errors', {}) or 'none recorded'}. "
+            "No report written."
+        )
+        raise
+    elapsed = time.perf_counter() - started
+
+    result = evaluate(
+        [d.label for d in docs],
+        results,
+        model_name=label,
+        model_id=instance.model_id,
+        labelled_set=labelled.name,
+        elapsed_seconds=elapsed,
+        cost_usd=instance.cost_usd,
+        seed=seed if limit is not None else None,
+        limit=limit,
+    )
+    console.print(
+        f"Accuracy {result.accuracy:.4f}, macro-F1 {result.macro_f1:.4f}, "
+        f"failed {result.n_failed}/{result.n_docs}, "
+        f"{result.seconds_per_1k_docs:.2f} s per 1k docs, "
+        f"${result.cost_per_1k_docs_usd:.4f} per 1k docs (total ${result.cost_usd:.4f})."
+    )
+    out.mkdir(parents=True, exist_ok=True)
+    stem = f"sentiment_eval_{label}"
+    (out / f"{stem}.md").write_text(result.to_markdown(), encoding="utf-8")
+    (out / f"{stem}.json").write_text(result.model_dump_json(indent=2), encoding="utf-8")
+    console.print(f"Eval written to {out / stem}.md and .json")
 
 
 if __name__ == "__main__":

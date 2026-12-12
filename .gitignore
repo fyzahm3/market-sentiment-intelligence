@@ -27,6 +27,8 @@ node_modules/
 # Data and models
 data/cache/*
 !data/cache/.gitkeep
+# Labelled sentiment sets are obtained by each user under their own licence.
+data/labelled/
 artifacts/models/
 *.pt
 *.pkl

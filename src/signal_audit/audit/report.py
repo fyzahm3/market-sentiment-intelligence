@@ -8,7 +8,7 @@ from __future__ import annotations
 import datetime as dt
 from enum import StrEnum
 
-from pydantic import BaseModel
+from pydantic import BaseModel, model_validator
 
 from signal_audit.audit.metrics import PerformanceSummary
 
@@ -36,6 +36,28 @@ class LeakSummary(BaseModel):
     first_mismatch_ticker: str | None = None
 
 
+class ModelCutoffSummary(BaseModel):
+    """Whether the audit period starts after the model's training data ends (PRD A8)."""
+
+    model_id: str
+    training_cutoff: dt.date
+    cutoff_source: str | None
+    audit_start: dt.date
+    passed: bool
+
+    @model_validator(mode="after")
+    def _passed_matches_dates(self) -> ModelCutoffSummary:
+        if self.passed != (self.audit_start > self.training_cutoff):
+            raise ValueError("passed must be true exactly when the audit starts after the cutoff")
+        return self
+
+    def overlap_reason(self) -> str:
+        return (
+            f"Audit period overlaps the model's training data (cutoff {self.training_cutoff}, "
+            f"audit starts {self.audit_start}); the model may have seen this period."
+        )
+
+
 class AuditReport(BaseModel):
     signal: str
     start: dt.date
@@ -56,6 +78,7 @@ class AuditReport(BaseModel):
     universe: str | None = None
     data_source: str | None = None
     data_checks: list[str] = []
+    model_cutoff: ModelCutoffSummary | None = None
 
     def to_markdown(self) -> str:
         lines = [
@@ -116,6 +139,18 @@ class AuditReport(BaseModel):
                 f"{self.deflated_sharpe:.4f}"
             )
 
+        if self.model_cutoff is not None:
+            c = self.model_cutoff
+            lines += [
+                "",
+                "## Model cutoff check",
+                "",
+                f"- Result: {'passed' if c.passed else 'FAILED'}",
+                f"- Model: {c.model_id}",
+                f"- Training data cutoff: {c.training_cutoff}",
+                f"- Cutoff source: {c.cutoff_source or 'not stated'}",
+                f"- Audit period starts: {c.audit_start}",
+            ]
         lines += ["", "## Checks not run", "", *[f"- {item}" for item in self.checks_not_run]]
         t = self.thresholds
         lines += [
@@ -126,6 +161,13 @@ class AuditReport(BaseModel):
             f"{t.deflated_sharpe_edge}, Sharpe at {t.stress_cost_bps:g} bps > 0",
             f"- NO_EDGE: no leak, and p > {t.p_no_edge} or Sharpe at {t.base_cost_bps:g} bps <= 0",
             "- INCONCLUSIVE: anything else",
+        ]
+        if self.model_cutoff is not None:
+            lines.append(
+                "- A model-backed signal whose audit period starts on or before the "
+                "model's training cutoff is INCONCLUSIVE at best"
+            )
+        lines += [
             "",
             "_This report evaluates a signal. It is not investment advice._",
             "",
@@ -141,6 +183,37 @@ def _row(label: str, perf: PerformanceSummary) -> str:
 
 
 def decide_verdict(
+    *,
+    leak_passed: bool,
+    permutation_p_value: float | None,
+    deflated_sharpe: float | None,
+    sharpe_base_cost: float,
+    sharpe_stress_cost: float,
+    thresholds: Thresholds,
+    model_cutoff: ModelCutoffSummary | None = None,
+) -> tuple[Verdict, list[str]]:
+    """Pick the verdict.
+
+    When the signal is backed by a model whose training data may cover the
+    audit period (``model_cutoff`` failed), an edge could be the model
+    remembering what happened, so EDGE_SURVIVES is downgraded to INCONCLUSIVE.
+    """
+    verdict, reasons = _statistical_verdict(
+        leak_passed=leak_passed,
+        permutation_p_value=permutation_p_value,
+        deflated_sharpe=deflated_sharpe,
+        sharpe_base_cost=sharpe_base_cost,
+        sharpe_stress_cost=sharpe_stress_cost,
+        thresholds=thresholds,
+    )
+    if verdict is Verdict.LEAK_DETECTED or model_cutoff is None or model_cutoff.passed:
+        return verdict, reasons
+    if verdict is Verdict.EDGE_SURVIVES:
+        verdict = Verdict.INCONCLUSIVE
+    return verdict, [model_cutoff.overlap_reason(), *reasons]
+
+
+def _statistical_verdict(
     *,
     leak_passed: bool,
     permutation_p_value: float | None,
