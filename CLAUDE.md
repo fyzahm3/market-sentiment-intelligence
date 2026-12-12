@@ -27,6 +27,7 @@ make ledger-record    # record momentum and random for the last session (network
 make ledger-score     # append outcomes of finished predictions (network)
 make ledger-verify    # check the ledger and outcomes hash chains
 make site             # build the static site into _site/ from reports/ and records/
+make eval-sentiment   # sentiment eval on a labelled set you supply; skips if missing
 ```
 
 Run a single test: `uv run pytest tests/test_leakage.py -k truncation`.
@@ -37,6 +38,9 @@ Run a single test: `uv run pytest tests/test_leakage.py -k truncation`.
 - `src/signal_audit/signals/` — signal protocol, honest examples, planted leaks
 - `src/signal_audit/audit/` — backtest, metrics, baselines, leak test, report
 - `src/signal_audit/ledger/` — hash-chained forward ledger and outcomes
+- `src/signal_audit/sentiment/` — sentiment model interface, FinBERT and Claude
+  backends (optional `sentiment` dependency group, lazy imports), eval metrics
+  and labelled-set loader
 - `src/signal_audit/sessions.py` — NYSE calendar (exchange_calendars XNYS):
   sessions, holidays, early closes
 - `src/signal_audit/site/` — static site: `render.py` is pure (no I/O), `build.py`
@@ -101,4 +105,7 @@ predictions and commits `records/`. M2 (Reddit data) waits on Reddit API
 credentials. Text-based signals have not been audited on real data yet.
 
 M4 (public static site) is built: `make site`, deployed by `.github/workflows/pages.yml`.
-Deployment is pending until GitHub Pages is enabled for the repository.
+The site is live on GitHub Pages and redeploys after each Ledger run.
+
+M5 groundwork (model interface, sentiment signal, cutoff check, eval harness)
+exists but no model has been evaluated yet.

@@ -8,6 +8,7 @@ import numpy as np
 
 from signal_audit.audit.backtest import BacktestConfig, run_backtest
 from signal_audit.audit.baselines import buy_and_hold, permutation_test
+from signal_audit.audit.cutoff import model_cutoff_check
 from signal_audit.audit.leakage import truncation_test
 from signal_audit.audit.metrics import PerformanceSummary, deflated_sharpe_ratio, summarize
 from signal_audit.audit.report import AuditReport, LeakSummary, Thresholds, decide_verdict
@@ -16,8 +17,9 @@ from signal_audit.signals.base import Signal, align_scores
 from signal_audit.signals.examples import honest_signals
 from signal_audit.signals.planted import planted_leaks
 
+MODEL_MEMORY_NOT_RUN = "Model memory: whether an LLM behind the signal saw this period in training."
 CHECKS_NOT_RUN = [
-    "Model memory: whether an LLM behind the signal saw this period in training.",
+    MODEL_MEMORY_NOT_RUN,
     "Survivorship: whether the ticker universe was chosen with hindsight.",
 ]
 ENGAGEMENT_VINTAGE_NOT_RUN = (
@@ -27,9 +29,13 @@ ENGAGEMENT_VINTAGE_NOT_RUN = (
 )
 
 
-def checks_not_run(data: MarketData) -> list[str]:
-    """Checks the report card cannot vouch for, given the data the audit ran on."""
-    items = list(CHECKS_NOT_RUN)
+def checks_not_run(data: MarketData, *, model_cutoff_checked: bool = False) -> list[str]:
+    """Checks the report card cannot vouch for, given the data the audit ran on.
+
+    With ``model_cutoff_checked`` the model-memory item is dropped, because the
+    report card carries the model-cutoff check instead.
+    """
+    items = [i for i in CHECKS_NOT_RUN if not (model_cutoff_checked and i == MODEL_MEMORY_NOT_RUN)]
     if data.engagement is not None:
         items.append(ENGAGEMENT_VINTAGE_NOT_RUN)
     return items
@@ -83,6 +89,8 @@ def audit_signal(
         ).p_value
         deflated = deflated_sharpe_ratio(base.returns, n_trials=n_trials)
 
+    start = data.dates[0].date()
+    cutoff = model_cutoff_check(signal, start)
     verdict, reasons = decide_verdict(
         leak_passed=leak.passed,
         permutation_p_value=permutation_p,
@@ -90,12 +98,13 @@ def audit_signal(
         sharpe_base_cost=performance[f"{thresholds.base_cost_bps:g}"].sharpe,
         sharpe_stress_cost=performance[f"{thresholds.stress_cost_bps:g}"].sharpe,
         thresholds=thresholds,
+        model_cutoff=cutoff,
     )
 
     first = leak.first_mismatch
     return AuditReport(
         signal=signal.name,
-        start=data.dates[0].date(),
+        start=start,
         end=data.dates[-1].date(),
         n_sessions=len(data.dates),
         top_k=top_k,
@@ -115,10 +124,11 @@ def audit_signal(
         thresholds=thresholds,
         verdict=verdict,
         reasons=reasons,
-        checks_not_run=checks_not_run(data),
+        checks_not_run=checks_not_run(data, model_cutoff_checked=cutoff is not None),
         universe=universe,
         data_source=data_source,
         data_checks=list(data_checks or []),
+        model_cutoff=cutoff,
     )
 
 

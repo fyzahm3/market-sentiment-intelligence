@@ -1,11 +1,13 @@
 from __future__ import annotations
 
+import datetime as dt
+
 import numpy as np
 import pytest
 
 from signal_audit.audit.backtest import BacktestConfig
 from signal_audit.audit.baselines import buy_and_hold, permutation_test
-from signal_audit.audit.report import Thresholds, Verdict, decide_verdict
+from signal_audit.audit.report import ModelCutoffSummary, Thresholds, Verdict, decide_verdict
 from signal_audit.audit.runner import (
     CHECKS_NOT_RUN,
     ENGAGEMENT_VINTAGE_NOT_RUN,
@@ -115,6 +117,61 @@ def test_leak_overrides_everything() -> None:
         thresholds=Thresholds(),
     )
     assert verdict is Verdict.LEAK_DETECTED
+
+
+def _cutoff(start: dt.date) -> ModelCutoffSummary:
+    cutoff = dt.date(2026, 6, 30)
+    return ModelCutoffSummary(
+        model_id="m",
+        training_cutoff=cutoff,
+        cutoff_source="s",
+        audit_start=start,
+        passed=start > cutoff,
+    )
+
+
+@pytest.mark.parametrize(
+    ("p", "base", "stress", "plain", "overlapping"),
+    [
+        (0.01, 1.5, 0.8, Verdict.EDGE_SURVIVES, Verdict.INCONCLUSIVE),
+        (0.10, 1.5, 0.8, Verdict.INCONCLUSIVE, Verdict.INCONCLUSIVE),
+        (0.50, 1.5, 0.8, Verdict.NO_EDGE, Verdict.NO_EDGE),
+    ],
+)
+def test_overlap_with_the_training_cutoff_caps_the_verdict(
+    p: float, base: float, stress: float, plain: Verdict, overlapping: Verdict
+) -> None:
+    def run(cutoff: ModelCutoffSummary | None) -> tuple[Verdict, list[str]]:
+        return decide_verdict(
+            leak_passed=True,
+            permutation_p_value=p,
+            deflated_sharpe=0.99,
+            sharpe_base_cost=base,
+            sharpe_stress_cost=stress,
+            thresholds=Thresholds(),
+            model_cutoff=cutoff,
+        )
+
+    assert run(None)[0] is plain
+    assert run(_cutoff(dt.date(2026, 7, 1)))[0] is plain
+    for start in (dt.date(2026, 6, 30), dt.date(2020, 1, 1)):
+        verdict, reasons = run(_cutoff(start))
+        assert verdict is overlapping
+        assert reasons[0].startswith("Audit period overlaps the model's training data (cutoff ")
+
+
+def test_leak_verdict_ignores_the_cutoff() -> None:
+    verdict, reasons = decide_verdict(
+        leak_passed=False,
+        permutation_p_value=None,
+        deflated_sharpe=None,
+        sharpe_base_cost=1.0,
+        sharpe_stress_cost=1.0,
+        thresholds=Thresholds(),
+        model_cutoff=_cutoff(dt.date(2020, 1, 1)),
+    )
+    assert verdict is Verdict.LEAK_DETECTED
+    assert len(reasons) == 1
 
 
 def test_report_has_no_data_section_by_default(market: MarketData) -> None:

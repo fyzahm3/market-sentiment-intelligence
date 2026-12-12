@@ -219,11 +219,72 @@ Thresholds live in one place (`audit/report.py`) and are printed on every report
 - Deployed by `.github/workflows/pages.yml` (push to `main`, after the Ledger workflow
   completes, manual dispatch) with the official GitHub Pages actions.
 
-### M5 — Sentiment signals
+### M5 — Sentiment signals (groundwork built; no model evaluated yet; target: `make eval-sentiment`)
 - FinBERT signal; LLM signal behind a pluggable backend.
 - Eval harness: accuracy, macro-F1, latency, cost per 1k documents, with real
   API calls only. A missing key skips the model; it never falls back to a mock.
 - Model-cutoff check wired into the report card.
+
+Implementation:
+- `sentiment/base.py`: `SentimentModel` protocol (`name`, `model_id`,
+  `training_cutoff`, `cutoff_source`, `cost_usd`, `estimate_cost_usd(texts)`,
+  `predict(texts)`). `predict` returns a `Prediction(label, score)` with score in
+  [-1, 1], or a `PredictionFailure(reason)` for a refusal or unparseable output,
+  so failures are counted, never dropped. A missing dependency or credential
+  raises `ModelUnavailable(reason)`.
+- Backends import their dependencies in the constructor. They come from the
+  `sentiment` dependency group (`uv sync --group sentiment`), which
+  `uv sync --all-extras` (CI, ledger job) does not install.
+  - `sentiment/finbert.py`: `ProsusAI/finbert` through a `transformers`
+    pipeline, eval mode, all class probabilities; score = P(positive) -
+    P(negative); cost 0. Training cutoff 2019-12-31 is an assumed upper bound,
+    recorded with its reasoning in `CUTOFF_SOURCES`; verify before relying on it.
+  - `sentiment/claude.py`: official `anthropic` SDK, zero-argument client
+    (credentials from `ant auth login` or `ANTHROPIC_API_KEY`), one
+    `messages.create` call per document with structured outputs: one
+    `output_config` holding effort `low` and a closed JSON schema (label,
+    confidence), validated with pydantic; `max_tokens` 256, no sampling
+    parameters. Score is the signed confidence. A refusal, empty output or
+    output that fails the schema becomes a failure. Rate-limit, status and
+    connection errors are counted and re-raised, and the CLI prints the spend
+    so far before the error propagates. Missing credentials on the first call
+    (a 401, or the SDK's "could not resolve authentication" error) become
+    `ModelUnavailable`; FinBERT weights that cannot be loaded do too. Prices
+    and training cutoffs live in `MODEL_CARDS` with their source; cost is
+    computed from `response.usage`.
+- `signals/sentiment.py`: `SentimentSignal(model, min_docs=1)` averages
+  document scores per ticker per session. Documents are assigned by
+  `knowledge_time` to the first session whose close is at or after it (as in
+  `document_counts`). The text is read from the documents' `text` column. Each
+  distinct text is classified once and cached. Cutoff guard: when the model
+  declares `training_cutoff`, documents with `event_time` on or before that date
+  (UTC) are excluded; `last_stats` reports how many, plus failures.
+- `audit/cutoff.py`: `model_cutoff_check(signal, start)` returns a
+  `ModelCutoffSummary` (model id, cutoff, source, audit start, passed) for a
+  signal whose `model` declares a cutoff, else None. `audit_signal` attaches it
+  as `AuditReport.model_cutoff` (optional; older report JSON still validates)
+  and drops the "Model memory" item from checks not run. Passed means the audit
+  period starts after the cutoff. In `decide_verdict`, a failed check turns
+  EDGE_SURVIVES into INCONCLUSIVE and adds the reason; NO_EDGE and INCONCLUSIVE
+  keep their verdict with the reason added. Shown in the Markdown report card
+  and on the site report page only when present.
+- `sentiment/eval.py` (pure): accuracy, per-class precision/recall/F1,
+  macro-F1, confusion matrix, seconds and USD per 1k documents. Failed
+  documents form a fourth predicted column, `failed`: they count as wrong and
+  as missed for their true class. `sentiment/labelled.py` reads `.csv`
+  (`text,label`) or `.jsonl`; `--limit N` samples with
+  `np.random.default_rng(seed)`.
+- `sigaudit eval-sentiment --labelled PATH --model finbert|claude
+  [--claude-model ID] [--limit N] [--seed 0] [--out reports/sentiment] [--yes]`.
+  Missing labelled file or unavailable model: prints `SKIPPED ...`, exits 0,
+  writes nothing. Paid models print an estimate first (characters / 4 input
+  tokens plus `max_tokens` output tokens per document, no API call) and need
+  `--yes`. Writes `sentiment_eval_<model>.json` and `.md` under
+  `reports/sentiment/`, a subdirectory so the site, which reads every
+  `reports/*.json` as an audit report, is not affected.
+- The labelled set is not shipped. Intended set: Financial PhraseBank (Malo et
+  al. 2014, CC BY-NC-SA 3.0), placed at `data/labelled/financial_phrasebank.csv`
+  by the user (`data/labelled/` is gitignored).
 
 ### M6 — Launch
 - README generated from report cards.

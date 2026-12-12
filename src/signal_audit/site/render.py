@@ -439,6 +439,23 @@ def _report_page(item: ReportInput, data: SiteData, info: BuildInfo) -> str:
         ),
         "<h3>Data checks</h3>\n",
         _list_or_none(r.data_checks),
+    ]
+    if r.model_cutoff is not None:
+        c = r.model_cutoff
+        parts += [
+            "<h2>Model cutoff check</h2>\n",
+            f"<p>Model cutoff check: {'passed' if c.passed else '<strong>failed</strong>'}</p>\n",
+            _kv_table(
+                "Model cutoff check",
+                [
+                    ("Model", _e(c.model_id)),
+                    ("Training data cutoff", fmt_date(c.training_cutoff)),
+                    ("Cutoff source", _e(c.cutoff_source or DASH)),
+                    ("Audit period starts", fmt_date(c.audit_start)),
+                ],
+            ),
+        ]
+    parts += [
         "<h2>Checks not run</h2>\n",
         _list_or_none(r.checks_not_run),
         "<h2>Raw files</h2>\n<p>"

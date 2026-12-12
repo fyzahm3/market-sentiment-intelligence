@@ -8,7 +8,13 @@ import pytest
 from typer.testing import CliRunner
 
 from signal_audit.audit.metrics import PerformanceSummary
-from signal_audit.audit.report import AuditReport, LeakSummary, Thresholds, Verdict
+from signal_audit.audit.report import (
+    AuditReport,
+    LeakSummary,
+    ModelCutoffSummary,
+    Thresholds,
+    Verdict,
+)
 from signal_audit.cli import app
 from signal_audit.ledger import Ledger, Outcome
 from signal_audit.ledger.ledger import GENESIS_HASH
@@ -169,6 +175,34 @@ def test_report_page(populated: Path) -> None:
     assert "12.34%" in html and "because" in html and "a check" in html
     assert "../data/momentum_us_etfs.json" in html
     assert (out / "data" / "momentum_us_etfs.md").exists()
+
+
+def test_report_page_shows_the_model_cutoff_check(tmp_path: Path) -> None:
+    cutoff = ModelCutoffSummary(
+        model_id="claude-haiku-5-5",
+        training_cutoff=dt.date(2026, 6, 30),
+        cutoff_source="model card <source>",
+        audit_start=dt.date(2020, 1, 2),
+        passed=False,
+    )
+    _write_report(
+        tmp_path / "reports", "llm", _report().model_copy(update={"model_cutoff": cutoff})
+    )
+    _write_report(tmp_path / "reports", "plain", _report())
+    out = _build(tmp_path)
+    html = (out / "reports" / "llm.html").read_text(encoding="utf-8")
+    assert "Model cutoff check: <strong>failed</strong>" in html
+    assert "claude-haiku-5-5" in html and "2026-06-30" in html
+    assert "model card &lt;source&gt;" in html
+    plain = (out / "reports" / "plain.html").read_text(encoding="utf-8")
+    assert "Model cutoff check" not in plain
+
+    passed = cutoff.model_copy(update={"audit_start": dt.date(2026, 7, 1), "passed": True})
+    _write_report(
+        tmp_path / "reports", "llm", _report().model_copy(update={"model_cutoff": passed})
+    )
+    html = (_build(tmp_path) / "reports" / "llm.html").read_text(encoding="utf-8")
+    assert "Model cutoff check: passed" in html
 
 
 def test_html_is_escaped(tmp_path: Path) -> None:
