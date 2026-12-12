@@ -50,6 +50,20 @@ jobs:
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
 
+      # Commit messages name the session(s) the new lines are about (their
+      # as_of), not the day the job ran: a run after midnight records the
+      # previous evening's session. Falls back to a plain label rather than
+      # failing, so a label problem can never block a commit.
+      - name: Define commit label helper
+        run: |
+          cat > "$RUNNER_TEMP/new_sessions.sh" <<'SH'
+          new_sessions() {
+            label=$(git diff --cached -U0 -- "$1" | grep '^+{' | cut -c2- \
+              | jq -r '.as_of' | sort -u | paste -sd, - | sed 's/,/, /g')
+            echo "${label:-session not identified}"
+          }
+          SH
+
       - name: Record predictions
         run: |
           uv run sigaudit ledger record --signal momentum --universe universes/us_sector_etfs.txt
@@ -62,9 +76,10 @@ jobs:
       # their timestamp.
       - name: Commit predictions
         run: |
+          source "$RUNNER_TEMP/new_sessions.sh"
           if [ -n "$(git status --porcelain -- records)" ]; then
             git add records
-            git commit -m "Ledger: record $(TZ=America/New_York date +%Y-%m-%d)"
+            git commit -m "Ledger: record $(new_sessions records/ledger.jsonl)"
             git pull --rebase
             git push
           else
@@ -79,9 +94,10 @@ jobs:
 
       - name: Commit outcomes
         run: |
+          source "$RUNNER_TEMP/new_sessions.sh"
           if [ -n "$(git status --porcelain -- records)" ]; then
             git add records
-            git commit -m "Ledger: score $(TZ=America/New_York date +%Y-%m-%d)"
+            git commit -m "Ledger: score $(new_sessions records/outcomes.jsonl)"
             git pull --rebase
             git push
           else
