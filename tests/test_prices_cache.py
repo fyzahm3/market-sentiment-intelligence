@@ -154,3 +154,56 @@ def test_describe_is_one_line() -> None:
         "yfinance 1.8.0, split/dividend adjusted, downloaded 2026-11-17T12:30:00Z, "
         f"sha256 {'ab' * 32}"
     )
+
+
+class FlakyDownload(FakeDownload):
+    """Returns ``flaky`` as all-NaN for the first ``fail_times`` calls that ask for it."""
+
+    def __init__(self, market: MarketData, flaky: str, fail_times: int) -> None:
+        super().__init__(market)
+        self.flaky = flaky
+        self.fail_times = fail_times
+
+    def __call__(self, tickers: Sequence[str], start: str, end: str) -> pd.DataFrame:
+        raw = super().__call__(tickers, start, end)
+        if self.flaky in tickers and self.fail_times > 0:
+            self.fail_times -= 1
+            raw[("Open", self.flaky)] = float("nan")
+            raw[("Close", self.flaky)] = float("nan")
+        return raw
+
+
+def test_missing_ticker_is_retried_alone_and_merged(tmp_path: Path, fake: FakeDownload) -> None:
+    flaky = FlakyDownload(fake.market, "BBB", fail_times=1)
+    sleeps: list[float] = []
+    data, source = load_prices_cached(
+        TICKERS, START, END, tmp_path, download=flaky, sleep=sleeps.append
+    )
+    assert flaky.calls == [(["AAA", "BBB", "CCC"], START, END), (["BBB"], START, END)]
+    assert sleeps == [2.0]
+    assert data.tickers == ["AAA", "BBB", "CCC"]
+    assert source.sha256 == prices_sha256(data)
+    clean, _ = load_prices_cached(
+        TICKERS, START, END, tmp_path / "clean", download=FakeDownload(fake.market)
+    )
+    assert source.sha256 == prices_sha256(clean)
+
+
+def test_ticker_missing_after_all_attempts_raises_loudly(
+    tmp_path: Path, fake: FakeDownload
+) -> None:
+    flaky = FlakyDownload(fake.market, "CCC", fail_times=99)
+    sleeps: list[float] = []
+    with pytest.raises(ValueError, match=r"no price data returned for: \['CCC'\] after 3"):
+        load_prices_cached(TICKERS, START, END, tmp_path, download=flaky, sleep=sleeps.append)
+    assert len(flaky.calls) == 3
+    assert flaky.calls[1:] == [(["CCC"], START, END)] * 2
+    assert sleeps == [2.0, 5.0]
+    assert not list(tmp_path.glob("prices_*"))
+
+
+def test_no_retry_when_nothing_is_missing(tmp_path: Path, fake: FakeDownload) -> None:
+    sleeps: list[float] = []
+    load_prices_cached(TICKERS, START, END, tmp_path, download=fake, sleep=sleeps.append)
+    assert len(fake.calls) == 1
+    assert sleeps == []

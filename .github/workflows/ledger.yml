@@ -4,12 +4,29 @@ name: Ledger
 # predictions whose holding period has ended, and commits records/ so the git
 # history timestamps every entry. Prices come from yfinance; a failed download
 # fails the job. There is no fallback data.
+#
+# Why so many triggers: GitHub delays scheduled runs, by 5 to 19 hours on busy
+# nights, and sometimes drops them. A prediction can only be recorded before the
+# next session opens (14:30 UTC in winter), so one trigger risks losing the day
+# for good. The first two fire after the close; the rest are retries through the
+# night. `record` and `score` are idempotent: a run that finds the session already
+# recorded exits 0 without touching the network, so extra triggers are no-ops.
+# Minutes avoid :00, GitHub's busiest minute.
 
 on:
   schedule:
-    # 21:30 UTC on weekdays is after the 16:00 New York close in both EST and EDT.
+    # 21:17 UTC is after the 16:00 New York close in both EST and EDT.
     # On a weekday holiday the last session is already recorded and nothing changes.
-    - cron: "30 21 * * 1-5"
+    - cron: "17 21 * * 1-5"
+    - cron: "47 22 * * 1-5"
+    # 00:00 UTC onwards belongs to the previous US evening, hence Tuesday to Saturday.
+    - cron: "17 0 * * 2-6"
+    - cron: "17 2 * * 2-6"
+    - cron: "17 4 * * 2-6"
+    - cron: "17 6 * * 2-6"
+    - cron: "17 8 * * 2-6"
+    - cron: "17 10 * * 2-6"
+    - cron: "17 12 * * 2-6"
   workflow_dispatch:
 
 permissions:

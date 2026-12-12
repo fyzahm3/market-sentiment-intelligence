@@ -166,7 +166,10 @@ Thresholds live in one place (`audit/report.py`) and are printed on every report
   session's ledger weights for the same signal, as in the backtest.
 - `sigaudit ledger verify` checks both chains, that every outcome names an
   existing entry by `seq` and `hash`, that no entry is scored twice, and that
-  no outcome was written before its holding period ended.
+  no outcome was written before its holding period ended. It also prints, per
+  (signal, universe), the NYSE sessions recorded and missed since the first
+  entry (`ledger/coverage.py`); this is informational and never changes the
+  exit code.
 
 ## 4. Milestone acceptance criteria
 
