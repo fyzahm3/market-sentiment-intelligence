@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import datetime as dt
+import difflib
 import math
+import os
 import time
 from collections.abc import Callable
 from pathlib import Path
@@ -16,7 +18,12 @@ from rich.table import Table
 
 from signal_audit import __version__
 from signal_audit.audit.report import AuditReport, Verdict
-from signal_audit.audit.runner import audit_signal, run_leak_suite
+from signal_audit.audit.runner import (
+    audit_signal,
+    leak_suite_line,
+    run_leak_suite,
+    summarize_leak_suite,
+)
 from signal_audit.config import get_settings
 from signal_audit.data.adapters.prices import PriceCacheError, PriceSource, load_prices_cached
 from signal_audit.data.collector import collect_from_settings
@@ -41,7 +48,13 @@ from signal_audit.sessions import NEW_YORK, is_session, last_completed_session
 from signal_audit.signals.base import Signal, align_scores
 from signal_audit.signals.examples import MentionSpikeSignal, MomentumSignal, RandomSignal
 from signal_audit.signals.planted import PeekAheadSignal
-from signal_audit.site.build import build_site
+from signal_audit.site.build import build_site, load_reports
+from signal_audit.site.readme import (
+    DEFAULT_SITE_URL,
+    ReadmeMarkerError,
+    render_results_block,
+    replace_results_block,
+)
 
 app = typer.Typer(
     add_completion=False,
@@ -265,9 +278,12 @@ def audit(
         console.print(f"\nReport card written to {md_path} and {json_path}")
 
 
+LEAK_SUITE_SEED = 7
+
+
 @app.command("leak-suite")
 def leak_suite(
-    seed: Annotated[int, typer.Option(help="Seed for the synthetic market.")] = 7,
+    seed: Annotated[int, typer.Option(help="Seed for the synthetic market.")] = LEAK_SUITE_SEED,
 ) -> None:
     """Run the leak check on signals whose leak status is known in advance."""
     rows = run_leak_suite(synthetic_market(seed=seed))
@@ -285,15 +301,9 @@ def leak_suite(
         )
     console.print(table)
 
-    leaks = [r for r in rows if r.has_leak]
-    honest = [r for r in rows if not r.has_leak]
-    caught = sum(r.flagged for r in leaks)
-    false_alarms = sum(r.flagged for r in honest)
-    console.print(
-        f"Planted leaks caught: {caught}/{len(leaks)}. "
-        f"Honest signals wrongly flagged: {false_alarms}/{len(honest)}."
-    )
-    if caught != len(leaks) or false_alarms:
+    summary = summarize_leak_suite(rows)
+    console.print(leak_suite_line(summary))
+    if not summary.passed:
         raise typer.Exit(code=1)
 
 
@@ -752,3 +762,52 @@ def site_build(
     ):
         if not check.ok:
             console.print(f"[bold red]{label} verification FAILED:[/bold red] {check.message}")
+
+
+@app.command("readme")
+def readme(
+    check: Annotated[
+        bool, typer.Option("--check", help="Write nothing; exit 1 if the block is stale.")
+    ] = False,
+    readme_path: Annotated[Path, typer.Option("--readme", help="README to update.")] = Path(
+        "README.md"
+    ),
+    reports: Annotated[Path, typer.Option(help="Directory of report JSON files.")] = Path(
+        "reports"
+    ),
+    site_url: Annotated[str, typer.Option(help="Public site URL to link.")] = DEFAULT_SITE_URL,
+) -> None:
+    """Regenerate the results block of the README from report cards and the leak suite."""
+    old = readme_path.read_text(encoding="utf-8")
+    block = render_results_block(
+        load_reports(reports),
+        run_leak_suite(synthetic_market(seed=LEAK_SUITE_SEED)),
+        site_url=site_url,
+        reports_dir=Path(os.path.relpath(reports, readme_path.parent)).as_posix(),
+    )
+    try:
+        new = replace_results_block(old, block)
+    except ReadmeMarkerError as exc:
+        console.print(f"[bold red]{exc}[/bold red]")
+        raise typer.Exit(code=1) from exc
+    if check:
+        if new != old:
+            diff = difflib.unified_diff(
+                old.splitlines(),
+                new.splitlines(),
+                "README.md (current)",
+                "README.md (generated)",
+                lineterm="",
+            )
+            typer.echo("\n".join(diff))
+            console.print(
+                "[bold red]README results block is out of date: run `make readme`[/bold red]"
+            )
+            raise typer.Exit(code=1)
+        console.print("README results block is up to date.")
+        return
+    if new == old:
+        console.print("README results block already up to date.")
+        return
+    readme_path.write_text(new, encoding="utf-8")
+    console.print(f"Wrote results block to {readme_path}.")
