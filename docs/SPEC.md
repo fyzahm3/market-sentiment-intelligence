@@ -200,6 +200,24 @@ Thresholds live in one place (`audit/report.py`) and are printed on every report
 ### M4 — Public site
 - Static site built from `reports/` and the ledger; deployed on a free host.
 - Shows leaderboard, per-signal report card, and ledger with verification status.
+- `sigaudit site build --out _site [--reports DIR] [--records DIR] [--source-commit SHA]
+  [--repo-url URL] [--now ISO]`. `site/render.py` is pure (loaded data in, file
+  contents out); `site/build.py` does the I/O.
+- Inputs are `reports/*.json`, `records/ledger.jsonl`, `records/outcomes.jsonl` only.
+  Numbers are formatted, never recomputed, except counts and the compounded and mean
+  net return of scored outcomes per (signal, universe). Raw inputs are copied to
+  `_site/data/`.
+- Pages: `index.html` (leaderboard, forward-ledger summary, verification status),
+  `reports/<stem>.html` per report, `ledger.html` (coverage with missed dates, every
+  entry and outcome, how to re-verify).
+- A verification failure is shown on the site and printed as a warning; exit code is 0.
+  Missing files give a "none yet" state; malformed JSON raises.
+- The build writes a `.sigaudit-site` marker and only deletes an existing `--out`
+  directory that is empty or carries that marker; anything else is refused.
+- Output is deterministic for the same inputs, `--now` and commit. No JavaScript, no
+  external requests; light and dark colour schemes.
+- Deployed by `.github/workflows/pages.yml` (push to `main`, after the Ledger workflow
+  completes, manual dispatch) with the official GitHub Pages actions.
 
 ### M5 — Sentiment signals
 - FinBERT signal; LLM signal behind a pluggable backend.

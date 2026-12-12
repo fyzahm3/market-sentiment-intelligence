@@ -1,5 +1,5 @@
 .PHONY: setup test lint fmt typecheck check demo leak-suite report-momentum \
-	ledger-record ledger-score ledger-verify
+	ledger-record ledger-score ledger-verify site
 
 setup:
 	uv sync --all-extras
@@ -40,3 +40,6 @@ ledger-score:
 
 ledger-verify:
 	uv run sigaudit ledger verify
+
+site:
+	uv run sigaudit site build --out _site

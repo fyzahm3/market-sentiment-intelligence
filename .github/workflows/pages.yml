@@ -1,0 +1,50 @@
+name: Pages
+
+# Builds the public site from committed files and deploys it to GitHub Pages.
+#
+# Why workflow_run: the daily Ledger job commits records/ with GITHUB_TOKEN, and
+# commits pushed with GITHUB_TOKEN do not trigger `push` workflows. Listening for
+# the Ledger workflow to complete is what redeploys the site after each new record.
+# The ledger run's completion is only a trigger; the build always checks out main.
+
+on:
+  push:
+    branches: [main]
+  workflow_run:
+    workflows: ["Ledger"]
+    types: [completed]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: pages
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+      - uses: astral-sh/setup-uv@v5
+      - uses: actions/configure-pages@v5
+      - run: uv sync --frozen
+      - run: uv run sigaudit site build --out _site --source-commit "$(git rev-parse HEAD)"
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: _site
+
+  deploy:
+    needs: build
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - id: deployment
+        uses: actions/deploy-pages@v4
