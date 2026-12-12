@@ -26,6 +26,8 @@ make report-momentum  # real prices via yfinance (needs network); writes reports
 make ledger-record    # record momentum and random for the last session (network)
 make ledger-score     # append outcomes of finished predictions (network)
 make ledger-verify    # check the ledger and outcomes hash chains
+make readme           # regenerate the README results block from reports/*.json
+make readme-check     # fail if that block is stale (part of make check)
 make site             # build the static site into _site/ from reports/ and records/
 make eval-sentiment   # sentiment eval on a labelled set you supply; skips if missing
 ```
@@ -92,6 +94,7 @@ Run a single test: `uv run pytest tests/test_leakage.py -k truncation`.
 ## Definition of done
 
 - `make check` passes.
+- `make readme-check` passes (it is part of `make check`).
 - New behaviour has a test that fails without the change.
 - Docs updated if a command, convention or requirement changed.
 - No new claim in any doc without a command that reproduces it.

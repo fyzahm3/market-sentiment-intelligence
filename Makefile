@@ -1,5 +1,5 @@
 .PHONY: setup test lint fmt typecheck check demo leak-suite report-momentum \
-	ledger-record ledger-score ledger-verify site eval-sentiment
+	ledger-record ledger-score ledger-verify site eval-sentiment readme readme-check
 
 setup:
 	uv sync --all-extras
@@ -18,7 +18,7 @@ fmt:
 typecheck:
 	uv run mypy
 
-check: lint typecheck test
+check: lint typecheck test readme-check
 
 demo:
 	uv run sigaudit demo
@@ -40,6 +40,13 @@ ledger-score:
 
 ledger-verify:
 	uv run sigaudit ledger verify
+
+# Regenerate the results block in README.md from reports/*.json and the leak suite.
+readme:
+	uv run sigaudit readme
+
+readme-check:
+	uv run sigaudit readme --check
 
 site:
 	uv run sigaudit site build --out _site

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from dataclasses import dataclass
 
 import numpy as np
@@ -142,6 +143,37 @@ class LeakSuiteRow:
     @property
     def correct(self) -> bool:
         return self.has_leak == self.flagged
+
+
+@dataclass(frozen=True)
+class LeakSuiteSummary:
+    leaks: int
+    caught: int
+    honest: int
+    false_alarms: int
+
+    @property
+    def passed(self) -> bool:
+        return self.caught == self.leaks and self.false_alarms == 0
+
+
+def summarize_leak_suite(rows: Sequence[LeakSuiteRow]) -> LeakSuiteSummary:
+    """Count planted leaks caught and honest signals wrongly flagged."""
+    leaks = [r for r in rows if r.has_leak]
+    honest = [r for r in rows if not r.has_leak]
+    return LeakSuiteSummary(
+        leaks=len(leaks),
+        caught=sum(r.flagged for r in leaks),
+        honest=len(honest),
+        false_alarms=sum(r.flagged for r in honest),
+    )
+
+
+def leak_suite_line(summary: LeakSuiteSummary) -> str:
+    return (
+        f"Planted leaks caught: {summary.caught}/{summary.leaks}. "
+        f"Honest signals wrongly flagged: {summary.false_alarms}/{summary.honest}."
+    )
 
 
 def run_leak_suite(data: MarketData) -> list[LeakSuiteRow]:
