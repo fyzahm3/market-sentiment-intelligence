@@ -119,6 +119,22 @@ The same steps run locally with `make ledger-record`, `make ledger-score` and
 `make ledger-verify` (network access needed for the first two). The record is
 too short to say anything yet; no performance figures are quoted here.
 
+## Public site
+
+`sigaudit site build` turns the committed `reports/*.json`, `records/ledger.jsonl`
+and `records/outcomes.jsonl` into a static site: a leaderboard of audit verdicts,
+one report card page per signal, and a ledger page with hash-chain verification
+status and coverage. The raw input files are copied into the site so visitors can
+re-check the hashes. The pages use no JavaScript and make no third-party requests.
+
+```bash
+make site          # writes _site/
+```
+
+`.github/workflows/pages.yml` builds and deploys it to GitHub Pages on pushes to
+`main` and after each Ledger run. If hash-chain verification fails, the site is
+still built and shows the failure instead of "verified".
+
 ## First real result
 
 The first real-price report is

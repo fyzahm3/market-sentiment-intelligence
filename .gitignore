@@ -31,3 +31,6 @@ artifacts/models/
 *.pt
 *.pkl
 *.log
+
+# Built static site
+_site/

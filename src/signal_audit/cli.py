@@ -34,6 +34,7 @@ from signal_audit.sessions import NEW_YORK, is_session, last_completed_session
 from signal_audit.signals.base import Signal, align_scores
 from signal_audit.signals.examples import MentionSpikeSignal, MomentumSignal, RandomSignal
 from signal_audit.signals.planted import PeekAheadSignal
+from signal_audit.site.build import build_site
 
 app = typer.Typer(
     add_completion=False,
@@ -42,6 +43,8 @@ app = typer.Typer(
 )
 ledger_app = typer.Typer(no_args_is_help=True, help="Record, score and verify the forward ledger.")
 app.add_typer(ledger_app, name="ledger")
+site_app = typer.Typer(no_args_is_help=True, help="Build the public static site.")
+app.add_typer(site_app, name="site")
 collect_app = typer.Typer(no_args_is_help=True, help="Collect point-in-time social data.")
 app.add_typer(collect_app, name="collect")
 
@@ -577,3 +580,48 @@ def collect_reddit(
 
 if __name__ == "__main__":
     app()
+
+
+@site_app.command("build")
+def site_build(
+    out: Annotated[Path, typer.Option(help="Output directory.")] = Path("_site"),
+    reports: Annotated[Path, typer.Option(help="Directory of report JSON files.")] = Path(
+        "reports"
+    ),
+    records: Annotated[Path, typer.Option(help="Directory with the ledger and outcomes.")] = Path(
+        "records"
+    ),
+    source_commit: Annotated[
+        str | None, typer.Option(help="Commit SHA the site is built from.")
+    ] = None,
+    repo_url: Annotated[str, typer.Option(help="Repository URL for links.")] = (
+        "https://github.com/fyzahm3/market-sentiment-intelligence"
+    ),
+    now: Annotated[
+        dt.datetime | None,
+        typer.Option(help="Build time (UTC, ISO 8601). For reproducible builds."),
+    ] = None,
+) -> None:
+    """Generate the static site from committed reports and records.
+
+    A failed hash-chain verification still writes the site, with the failure
+    shown on it, and prints a warning. Exit code stays 0.
+    """
+    stamp = dt.datetime.now(dt.UTC) if now is None else now
+    if stamp.tzinfo is None:
+        stamp = stamp.replace(tzinfo=dt.UTC)
+    result = build_site(
+        out=out,
+        reports_dir=reports,
+        records_dir=records,
+        now=stamp,
+        repo_url=repo_url,
+        source_commit=source_commit,
+    )
+    console.print(f"Site written to {out} ({len(result.files)} files).")
+    for label, check in (
+        ("Ledger", result.ledger_verification),
+        ("Outcomes", result.outcomes_verification),
+    ):
+        if not check.ok:
+            console.print(f"[bold red]{label} verification FAILED:[/bold red] {check.message}")
