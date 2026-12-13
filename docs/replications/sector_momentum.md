@@ -59,3 +59,12 @@ make report-momentum-6m
 
 The signal is also added to the forward ledger, so it keeps a live record from
 the day it is added.
+
+## Result
+
+Added in a later commit than the design above. The verdict is `NO_EDGE`:
+the claim was **not reproduced** on this data. The figures, reasons and data
+checks are in
+[reports/momentum_6m_us_sector_etfs.md](../../reports/momentum_6m_us_sector_etfs.md),
+produced by `make report-momentum-6m` on the same price file as the 20-session
+momentum report. As pre-registered, no parameter was changed after the result.

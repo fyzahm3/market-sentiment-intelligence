@@ -1,0 +1,81 @@
+{
+  "signal": "momentum_6m",
+  "start": "2000-01-03",
+  "end": "2026-10-30",
+  "n_sessions": 6748,
+  "top_k": 3,
+  "n_trials": 2,
+  "leak": {
+    "passed": true,
+    "cuts_tested": 5,
+    "mismatched_cells": 0,
+    "first_mismatch_date": null,
+    "first_mismatch_ticker": null
+  },
+  "performance_by_cost_bps": {
+    "0": {
+      "total_return": 9.419112659921597,
+      "cagr": 0.09148032122090055,
+      "annual_volatility": 0.178165928493065,
+      "sharpe": 0.5807934028032432,
+      "sortino": 0.5412927634515315,
+      "max_drawdown": -0.4987523318075707,
+      "mean_daily_turnover": 0.13996344054147522
+    },
+    "10": {
+      "total_return": 3.0518133235094282,
+      "cagr": 0.05364828746122696,
+      "annual_volatility": 0.17823287798203416,
+      "sharpe": 0.3826836531445675,
+      "sortino": 0.3562189891923236,
+      "max_drawdown": -0.5184814197734793,
+      "mean_daily_turnover": 0.13996344054147522
+    },
+    "25": {
+      "total_return": -0.018596025920170733,
+      "cagr": -0.0007008538418755705,
+      "annual_volatility": 0.17853630144282845,
+      "sharpe": 0.08570037694466731,
+      "sortino": 0.07961298652271014,
+      "max_drawdown": -0.6186510138593562,
+      "mean_daily_turnover": 0.13996344054147522
+    }
+  },
+  "buy_and_hold": {
+    "total_return": 9.81874886249726,
+    "cagr": 0.0930158089305253,
+    "annual_volatility": 0.18454369224969983,
+    "sharpe": 0.5745698204247444,
+    "sortino": 0.5454474931702469,
+    "max_drawdown": -0.526078462873087,
+    "mean_daily_turnover": null
+  },
+  "permutation_p_value": 0.25748502994011974,
+  "n_permutations": 500,
+  "deflated_sharpe": 0.9266208986409246,
+  "thresholds": {
+    "p_edge": 0.05,
+    "p_no_edge": 0.2,
+    "deflated_sharpe_edge": 0.95,
+    "base_cost_bps": 10.0,
+    "stress_cost_bps": 25.0
+  },
+  "verdict": "NO_EDGE",
+  "reasons": [
+    "Shuffled scores did as well or better 26% of the time (threshold 20%)."
+  ],
+  "checks_not_run": [
+    "Model memory: whether an LLM behind the signal saw this period in training.",
+    "Survivorship: whether the ticker universe was chosen with hindsight."
+  ],
+  "universe": "us_sector_etfs: XLB, XLE, XLF, XLI, XLK, XLP, XLU, XLV, XLY",
+  "data_source": "yfinance 1.8.0, split/dividend adjusted, downloaded 2026-11-17T15:41:18Z, sha256 cd06693fc60f4ba41f69a0334bcfed4f235f1486d4dd2549a5c6a9182cf56a1d",
+  "data_checks": [
+    "Sessions: 6748, tickers: 9",
+    "Non-positive prices: 0",
+    "Missing ticker-days: 0",
+    "Calendar gaps longer than 4 weekdays: 0",
+    "Split suspects: 0 (adjusted prices; no overnight move near a split ratio)"
+  ],
+  "model_cutoff": null
+}
