@@ -1,0 +1,58 @@
+{
+  "model_name": "finbert",
+  "model_id": "ProsusAI/finbert",
+  "labelled_set": "financial_phrasebank.csv",
+  "n_docs": 2264,
+  "n_failed": 0,
+  "failure_reasons": {},
+  "accuracy": 0.9717314487632509,
+  "macro_f1": 0.962503461452302,
+  "per_class": {
+    "positive": {
+      "precision": 0.9472789115646258,
+      "recall": 0.9771929824561404,
+      "f1": 0.9620034542314335,
+      "support": 570
+    },
+    "negative": {
+      "precision": 0.9057750759878419,
+      "recall": 0.9834983498349835,
+      "f1": 0.9430379746835442,
+      "support": 303
+    },
+    "neutral": {
+      "precision": 0.9985152190051967,
+      "recall": 0.9669302659956865,
+      "f1": 0.9824689554419282,
+      "support": 1391
+    }
+  },
+  "confusion": {
+    "positive": {
+      "positive": 557,
+      "negative": 12,
+      "neutral": 1,
+      "failed": 0
+    },
+    "negative": {
+      "positive": 4,
+      "negative": 298,
+      "neutral": 1,
+      "failed": 0
+    },
+    "neutral": {
+      "positive": 27,
+      "negative": 19,
+      "neutral": 1345,
+      "failed": 0
+    }
+  },
+  "seconds_per_1k_docs": 21.315855013247532,
+  "cost_usd": 0.0,
+  "cost_per_1k_docs_usd": 0.0,
+  "seed": null,
+  "limit": null,
+  "caveats": [
+    "ProsusAI/finbert was fine-tuned on this labelled set (financial_phrasebank), so these scores are in-sample: they overstate how the model does on text it has not seen."
+  ]
+}

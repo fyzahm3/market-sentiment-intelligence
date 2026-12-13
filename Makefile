@@ -1,5 +1,5 @@
 .PHONY: setup test lint fmt typecheck check demo leak-suite report-momentum report-momentum-6m \
-	ledger-record ledger-score ledger-verify site eval-sentiment readme readme-check
+	ledger-record ledger-score ledger-verify site labelled-phrasebank eval-sentiment readme readme-check
 
 setup:
 	uv sync --all-extras
@@ -60,6 +60,10 @@ site:
 # if the file or a model's dependencies/credentials are missing. Claude only
 # prints its cost estimate here; rerun that command with --yes to pay for it.
 LABELLED ?= data/labelled/financial_phrasebank.csv
+# Downloads Financial PhraseBank (CC BY-NC-SA 3.0) into gitignored data/labelled/.
+labelled-phrasebank:
+	uv run sigaudit fetch-phrasebank
+
 eval-sentiment:
 	uv run sigaudit eval-sentiment --labelled $(LABELLED) --model finbert
 	uv run sigaudit eval-sentiment --labelled $(LABELLED) --model claude

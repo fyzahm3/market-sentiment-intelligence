@@ -30,7 +30,8 @@ make ledger-verify    # check the ledger and outcomes hash chains
 make readme           # regenerate the README results block from reports/*.json
 make readme-check     # fail if that block is stale (part of make check)
 make site             # build the static site into _site/ from reports/ and records/
-make eval-sentiment   # sentiment eval on a labelled set you supply; skips if missing
+make labelled-phrasebank  # download Financial PhraseBank into gitignored data/labelled/
+make eval-sentiment   # FinBERT eval, then the Claude cost estimate (paid run needs --yes)
 ```
 
 Run a single test: `uv run pytest tests/test_leakage.py -k truncation`.
@@ -111,5 +112,7 @@ credentials. Text-based signals have not been audited on real data yet.
 M4 (public static site) is built: `make site`, deployed by `.github/workflows/pages.yml`.
 The site is live on GitHub Pages and redeploys after each Ledger run.
 
-M5 groundwork (model interface, sentiment signal, cutoff check, eval harness)
-exists but no model has been evaluated yet.
+M5: model interface, sentiment signal, cutoff check and eval harness exist.
+FinBERT is evaluated on Financial PhraseBank (`reports/sentiment/`; in-sample,
+since FinBERT was trained on it, and the report says so). Claude has not been
+run. No sentiment signal has been audited on market data.

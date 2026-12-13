@@ -7,9 +7,10 @@ tamper-evident forward record of predictions.
 > signals on real US sector ETF prices, a daily job records their predictions
 > before the next open, and the public site at
 > https://fyzahm3.github.io/market-sentiment-intelligence/ shows every verdict and
-> the live ledger. Sentiment models (FinBERT, Claude) are wired in but none has
-> been evaluated yet, and no text-based signal has been audited on real data
-> (M2 waits on Reddit API access). Nothing here is investment advice.
+> the live ledger. FinBERT has been evaluated on Financial PhraseBank (an
+> in-sample score, since FinBERT was trained on it); Claude has not been run, and
+> no text-based signal has been audited on real data (M2 waits on Reddit API
+> access). Nothing here is investment advice.
 
 ## Why
 
@@ -137,12 +138,21 @@ make site          # writes _site/
 `main` and after each Ledger run. If hash-chain verification fails, the site is
 still built and shows the failure instead of "verified".
 
-## Sentiment models (M5, groundwork)
+## Sentiment models (M5)
 
 The code to score text with a sentiment model, turn the scores into a signal,
 check the model's training cutoff against the audit period, and evaluate a
-model on a labelled set exists. **No sentiment result has been produced yet**:
-no model has been evaluated and no sentiment signal has been audited.
+model on a labelled set exists.
+
+- **FinBERT eval:**
+  [reports/sentiment/sentiment_eval_finbert.md](reports/sentiment/sentiment_eval_finbert.md),
+  produced by `make labelled-phrasebank` then `make eval-sentiment`. FinBERT was
+  fine-tuned on Financial PhraseBank, so its score there is in-sample and
+  overstates how it does on unseen text; the report says so at the top. It
+  measures the pipeline, not real-world accuracy.
+- **Claude:** not run (it is billed per call and needs your sign-in).
+- **No sentiment signal has been audited** on market data yet: that needs the
+  Reddit text from M2.
 
 - Backends: FinBERT (`ProsusAI/finbert`, runs locally, free) and Claude
   (official `anthropic` SDK, billed per call). Their dependencies are an
@@ -154,10 +164,11 @@ no model has been evaluated and no sentiment signal has been audited.
 
 - A model whose dependencies or credentials are missing is skipped with a
   `SKIPPED` message. Nothing is ever substituted for it.
-- Labelled set: not shipped. The intended set is Financial PhraseBank (Malo et
-  al. 2014, CC BY-NC-SA 3.0); obtain it yourself and save it as
-  `data/labelled/financial_phrasebank.csv` with `text,label` columns (labels
-  `positive`, `negative`, `neutral`). `data/labelled/` is gitignored.
+- Labelled set: not committed (non-commercial licence). `make labelled-phrasebank`
+  downloads Financial PhraseBank (Malo et al. 2014, CC BY-NC-SA 3.0) from the
+  Hugging Face dataset `takala/financial_phrasebank` and writes the
+  all-annotators-agree subset to `data/labelled/financial_phrasebank.csv`
+  (`text,label`). `data/labelled/` is gitignored.
 - Claude credentials: run `ant auth login` first (browser sign-in, no key), or
   export `ANTHROPIC_API_KEY` in your shell. Never commit a key.
 - Cost: the Claude eval prints an estimated cost and stops; nothing is billed
@@ -231,7 +242,7 @@ legacy/             the earlier trading-bot version of this project, kept for re
 
 Done: real prices (M1), the live forward ledger for price-only signals (M3) and
 the public site (M4). In progress: sentiment models and their evaluation (M5;
-the code exists, no model has been run) and launch (M6; the README results
+FinBERT evaluated in-sample, Claude not run, no sentiment signal audited yet) and launch (M6; the README results
 block is generated, and a pre-registered out-of-sample test of industry
 momentum is in [docs/replications/sector_momentum.md](docs/replications/sector_momentum.md)). Waiting: Reddit data (M2), which needs API access.
 Milestones and acceptance criteria are in [docs/SPEC.md](docs/SPEC.md).

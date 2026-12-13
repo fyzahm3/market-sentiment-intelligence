@@ -25,6 +25,7 @@ from signal_audit.audit.runner import (
     summarize_leak_suite,
 )
 from signal_audit.config import get_settings
+from signal_audit.data.adapters.phrasebank import download_zip, read_subset, write_csv
 from signal_audit.data.adapters.prices import PriceCacheError, PriceSource, load_prices_cached
 from signal_audit.data.collector import collect_from_settings
 from signal_audit.data.market import MarketData
@@ -632,6 +633,13 @@ def eval_sentiment(
     yes: Annotated[
         bool, typer.Option("--yes", help="Confirm a paid run after the cost estimate.")
     ] = False,
+    labelled_set_id: Annotated[
+        str | None,
+        typer.Option(
+            help="Name of the labelled set, checked against the sets the model was trained "
+            "on (default: the file name without extension, e.g. financial_phrasebank).",
+        ),
+    ] = None,
 ) -> None:
     """Accuracy, macro-F1, latency and cost of a sentiment model on a labelled set.
 
@@ -693,9 +701,17 @@ def eval_sentiment(
         raise
     elapsed = time.perf_counter() - started
 
+    set_id = labelled_set_id or labelled.stem
+    caveats = []
+    if set_id in getattr(instance, "trained_on", ()):
+        caveats.append(
+            f"{instance.model_id} was fine-tuned on this labelled set ({set_id}), so these "
+            "scores are in-sample: they overstate how the model does on text it has not seen."
+        )
     result = evaluate(
         [d.label for d in docs],
         results,
+        caveats=caveats,
         model_name=label,
         model_id=instance.model_id,
         labelled_set=labelled.name,
@@ -714,7 +730,40 @@ def eval_sentiment(
     stem = f"sentiment_eval_{label}"
     (out / f"{stem}.md").write_text(result.to_markdown(), encoding="utf-8")
     (out / f"{stem}.json").write_text(result.model_dump_json(indent=2), encoding="utf-8")
+    for caveat in caveats:
+        console.print(f"[bold yellow]Caveat:[/bold yellow] {caveat}")
     console.print(f"Eval written to {out / stem}.md and .json")
+
+
+@app.command("fetch-phrasebank")
+def fetch_phrasebank(
+    out: Annotated[Path, typer.Option(help="CSV to write.")] = Path(
+        "data/labelled/financial_phrasebank.csv"
+    ),
+    subset: Annotated[
+        str, typer.Option(help="Annotator agreement subset: all, 75, 66 or 50.")
+    ] = "all",
+    cache: Annotated[Path, typer.Option(help="Where the original zip is kept.")] = Path(
+        "data/labelled/raw"
+    ),
+) -> None:
+    """Download Financial PhraseBank (CC BY-NC-SA 3.0) and write it as text,label CSV.
+
+    Needs the sentiment dependency group. The data is non-commercial and is kept
+    in gitignored folders; it is never committed.
+    """
+    try:
+        zip_path = download_zip(cache)
+    except RuntimeError as exc:
+        console.print(f"SKIPPED: {exc}")
+        return
+    rows = read_subset(zip_path, subset)
+    write_csv(rows, out)
+    counts = {
+        label: sum(1 for _, lab in rows if lab == label)
+        for label in ("positive", "negative", "neutral")
+    }
+    console.print(f"Wrote {len(rows)} sentences ({subset} agreement) to {out}: {counts}")
 
 
 if __name__ == "__main__":

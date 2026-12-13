@@ -48,6 +48,9 @@ class EvalResult(BaseModel):
     cost_per_1k_docs_usd: float
     seed: int | None = None
     limit: int | None = None
+    # Reasons the scores may not mean what they seem, e.g. the model was trained
+    # on this labelled set. Shown at the top of the report.
+    caveats: list[str] = []
 
     def to_markdown(self) -> str:
         predicted = [*LABELS, FAILED]
@@ -58,6 +61,7 @@ class EvalResult(BaseModel):
             + (f" (seeded sample, seed {self.seed}, limit {self.limit})" if self.limit else "")
             + ".",
             "",
+            *[f"> **Caveat:** {caveat}\n" for caveat in self.caveats],
             "| Metric | Value |",
             "|---|---:|",
             f"| Accuracy | {self.accuracy:.4f} |",
@@ -111,6 +115,7 @@ def evaluate(
     cost_usd: float,
     seed: int | None = None,
     limit: int | None = None,
+    caveats: Sequence[str] = (),
 ) -> EvalResult:
     """Score ``results`` against ``gold``.
 
@@ -168,4 +173,5 @@ def evaluate(
         cost_per_1k_docs_usd=cost_usd / n * 1000,
         seed=seed,
         limit=limit,
+        caveats=list(caveats),
     )
