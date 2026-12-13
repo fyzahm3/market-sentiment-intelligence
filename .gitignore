@@ -40,3 +40,6 @@ _site/
 # Claude Code: commit only the shared project settings
 .claude/*
 !.claude/settings.json
+
+# Ticker-level Reddit aggregates are not committed yet (rule 10 allows it later).
+data/aggregates/

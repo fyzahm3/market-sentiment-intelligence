@@ -1,5 +1,5 @@
 .PHONY: setup test lint fmt typecheck check demo leak-suite report-momentum report-momentum-6m \
-	ledger-record ledger-score ledger-verify site labelled-phrasebank eval-sentiment readme readme-check integrity report-power edgar-8k
+	ledger-record ledger-score ledger-verify site labelled-phrasebank eval-sentiment readme readme-check integrity report-power edgar-8k arctic-reddit
 
 setup:
 	uv sync --all-extras
@@ -85,3 +85,13 @@ START ?= 2024-01-01
 END ?= 2024-12-31
 edgar-8k:
 	uv run sigaudit edgar-fetch --universe $(UNIVERSE) --start $(START) --end $(END)
+
+# Historical Reddit via the Arctic Shift community archive (network; not part of check).
+# Writes ticker-level aggregates to data/aggregates/arctic_shift/, raw cache to data/cache/.
+SUBREDDITS ?= stocks,wallstreetbets,investing
+ARCTIC_UNIVERSE ?= universes/us_sector_etfs.txt
+ARCTIC_START ?= 2024-01-02
+ARCTIC_END ?= 2024-01-09
+ARCTIC_MAX_REQUESTS ?= 200
+arctic-reddit:
+	uv run sigaudit arctic-fetch --subreddits $(SUBREDDITS) --universe $(ARCTIC_UNIVERSE) --start $(ARCTIC_START) --end $(ARCTIC_END) --max-requests $(ARCTIC_MAX_REQUESTS)

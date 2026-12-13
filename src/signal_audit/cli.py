@@ -13,6 +13,7 @@ from pathlib import Path
 from typing import Annotated
 
 import numpy as np
+import pandas as pd
 import typer
 from rich.console import Console
 from rich.table import Table
@@ -33,6 +34,7 @@ from signal_audit.audit.runner import (
     summarize_leak_suite,
 )
 from signal_audit.config import get_settings
+from signal_audit.data.adapters.arctic_shift import fetch_aggregates
 from signal_audit.data.adapters.edgar import EdgarClient, fetch_8k_filings
 from signal_audit.data.adapters.phrasebank import download_zip, read_subset, write_csv
 from signal_audit.data.adapters.prices import PriceCacheError, PriceSource, load_prices_cached
@@ -893,6 +895,71 @@ def fetch_phrasebank(
         for label in ("positive", "negative", "neutral")
     }
     console.print(f"Wrote {len(rows)} sentences ({subset} agreement) to {out}: {counts}")
+
+
+@app.command("arctic-fetch")
+def arctic_fetch(
+    subreddits: Annotated[str, typer.Option(help="Comma-separated, e.g. stocks,investing.")],
+    universe: Annotated[
+        Path, typer.Option(exists=True, dir_okay=False, help="Tickers to tag, one per line.")
+    ],
+    start: Annotated[str, typer.Option(help="First day (UTC), YYYY-MM-DD.")],
+    end: Annotated[str, typer.Option(help="Day to stop before (UTC, exclusive), YYYY-MM-DD.")],
+    max_requests: Annotated[
+        int | None, typer.Option(min=1, help="Stop after this many HTTP requests.")
+    ] = None,
+    comments: Annotated[bool, typer.Option(help="Also count ticker mentions in comments.")] = False,
+    out: Annotated[Path, typer.Option(help="Aggregate output directory.")] = Path(
+        "data/aggregates/arctic_shift"
+    ),
+    cache: Annotated[Path, typer.Option(help="Gitignored raw response cache.")] = Path(
+        "data/cache/arctic_shift"
+    ),
+) -> None:
+    """Historical Reddit posts from the Arctic Shift community archive, as daily ticker aggregates.
+
+    Not Reddit's official API; no stated licence; availability is not guaranteed.
+    Raw text is cached only under gitignored data/cache. Only ticker-level
+    aggregates (posts and distinct authors per session) are written.
+    """
+    try:
+        tickers = load_universe(universe)
+    except ValueError as exc:
+        raise typer.BadParameter(str(exc), param_hint="--universe") from exc
+    first = pd.Timestamp(_iso_date(start, "--start"), tz="UTC")
+    last = pd.Timestamp(_iso_date(end, "--end"), tz="UTC")
+    if last <= first:
+        raise typer.BadParameter("--end must be after --start")
+    names = [s.strip() for s in subreddits.split(",") if s.strip()]
+    if not names:
+        raise typer.BadParameter("no subreddits given", param_hint="--subreddits")
+    result = fetch_aggregates(
+        names,
+        tickers,
+        first,
+        last,
+        out_dir=out,
+        cache_dir=cache,
+        include_comments=comments,
+        max_requests=max_requests,
+    )
+    stats = result.stats
+    console.print(
+        f"requests={stats.requests} cache_hits={stats.cache_hits} "
+        f"rate_limited={stats.rate_limited} failed_requests={stats.failed_requests} "
+        f"narrowed={stats.timeouts_narrowed} tie_overflows={stats.tie_overflows}\n"
+        f"posts={result.posts} posts_with_ticker={result.posts_with_ticker} "
+        f"sessions_covered={result.sessions}\nwrote {result.path}"
+    )
+    if stats.budget_exhausted:
+        console.print("[yellow]Request budget used up: the range is incomplete.[/yellow]")
+    for sub, lo, hi in stats.failed_windows:
+        console.print(
+            f"[red]not fetched:[/red] r/{sub} {pd.Timestamp(lo, unit='s', tz='UTC')} "
+            f"to {pd.Timestamp(hi, unit='s', tz='UTC')}"
+        )
+    if stats.failed_windows or stats.budget_exhausted:
+        raise typer.Exit(code=1)
 
 
 if __name__ == "__main__":

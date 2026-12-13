@@ -193,3 +193,22 @@ def assign_sessions(times: pd.Series, dates: pd.DatetimeIndex) -> npt.NDArray[np
     closes = session_closes_utc(dates).as_unit("ns").asi8
     stamps = pd.DatetimeIndex(times).tz_convert("UTC").as_unit("ns").asi8
     return np.asarray(np.searchsorted(closes, stamps, side="left"), dtype=np.intp)
+
+
+def decision_session(knowledge_time: pd.Timestamp) -> dt.date:
+    """The first session whose close is at or after ``knowledge_time``.
+
+    This is the session at whose close a decision may first use something that
+    became known at ``knowledge_time``. A time exactly at the close still counts
+    for that session; one second later rolls to the next session. Weekends,
+    holidays and early closes follow the NYSE calendar. Raises ``ValueError``
+    for a naive timestamp or one past the last session in the calendar.
+    """
+    if knowledge_time.tzinfo is None:
+        raise ValueError("knowledge_time must be timezone-aware")
+    stamp = knowledge_time.tz_convert("UTC").as_unit("ns").value
+    calendar = _calendar()
+    pos = int(np.searchsorted(calendar.closes_ns, stamp, side="left"))
+    if pos >= len(calendar.sessions):
+        raise ValueError(f"{knowledge_time} is after the last NYSE session in the calendar")
+    return calendar.sessions[pos].date()
