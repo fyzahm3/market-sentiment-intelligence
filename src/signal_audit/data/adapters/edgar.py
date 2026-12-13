@@ -40,7 +40,9 @@ from typing import Any
 import httpx
 import pandas as pd
 
-from signal_audit.sessions import NEW_YORK, is_session, next_session, session_close_utc
+from signal_audit.sessions import (
+    decision_session,
+)
 
 TICKERS_URL = "https://www.sec.gov/files/company_tickers.json"
 SUBMISSIONS_URL = "https://data.sec.gov/submissions/"
@@ -125,18 +127,10 @@ def parse_acceptance(value: str) -> pd.Timestamp:
 def session_for_knowledge_time(knowledge_time: pd.Timestamp) -> dt.date:
     """First NYSE session whose close is at or after ``knowledge_time``.
 
-    A filing accepted exactly at the close counts for that session; one second
-    later counts for the next. Weekends, holidays and early closes follow the
-    XNYS calendar.
+    Delegates to :func:`signal_audit.sessions.decision_session`, the one shared
+    rule for every source.
     """
-    if knowledge_time.tzinfo is None:
-        raise ValueError("knowledge_time must be timezone-aware")
-    stamp = knowledge_time.tz_convert("UTC")
-    local_day = stamp.tz_convert(NEW_YORK).date()
-    candidate = local_day if is_session(local_day) else next_session(local_day)
-    while session_close_utc(candidate) < stamp:
-        candidate = next_session(candidate)
-    return candidate
+    return decision_session(knowledge_time)
 
 
 class _TextExtractor(HTMLParser):

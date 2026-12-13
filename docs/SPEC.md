@@ -233,6 +233,21 @@ to see one.
 - Mention-spike signal audited; report card committed.
 - Ticker extraction evaluated on a labelled sample (precision and recall reported).
 
+### Reddit via Arctic Shift (M2 data source)
+Reddit's official Data API is not an option for new projects (third-party reports say it
+stopped accepting new applications), so historical posts come from
+[Arctic Shift](https://github.com/ArthurHeitmann/arctic_shift), a community archive. It is
+not Reddit's official API, it states no licence, it has a removal-request form, and its
+availability is not guaranteed. `sigaudit arctic-fetch` (`make arctic-reddit`) makes at most
+one request per second, honours its 429 reset headers, and stops at `--max-requests`.
+Failed requests and unfetched windows are counted and reported, never swallowed.
+A post's `knowledge_time` is its `created_utc`; its score and comment count are only known
+from `retrieved_on`, so they are never read as of creation. Each post is assigned to the first
+NYSE session whose close is at or after `knowledge_time` (`decision_session`). Raw text is
+cached only in gitignored `data/cache/arctic_shift/`; only ticker-level daily aggregates
+(posts and distinct hashed authors per session and ticker) are written to
+`data/aggregates/arctic_shift/`, with no text, ids or author names.
+
 ### M3 — Forward ledger live (done for price-only signals; targets: `make ledger-record`, `make ledger-score`, `make ledger-verify`)
 - `sigaudit ledger record` and `sigaudit ledger score` commands.
 - Scheduled workflow (`.github/workflows/ledger.yml`) commits one entry per

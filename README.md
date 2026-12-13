@@ -260,8 +260,18 @@ block is generated, and a pre-registered out-of-sample test of industry
 momentum is in [docs/replications/sector_momentum.md](docs/replications/sector_momentum.md)). Waiting: Reddit data (M2), which needs API access.
 Milestones and acceptance criteria are in [docs/SPEC.md](docs/SPEC.md).
 
+## Reddit via Arctic Shift
+
+`make arctic-reddit` fetches historical posts from the Arctic Shift community archive
+(not Reddit's official API) and writes ticker-level daily aggregates to
+`data/aggregates/arctic_shift/`. Raw text stays in gitignored `data/cache/`. Details in
+[docs/SPEC.md](docs/SPEC.md).
+
 ## Limitations
 
+- Historical Reddit data comes from the Arctic Shift community archive, not Reddit's
+  official API: no stated licence, a removal-request form exists, and availability is not
+  guaranteed. Only ticker-level aggregates are kept; see the SPEC section "Reddit via Arctic Shift".
 - Only one real-price report exists, for a price-only signal. No text-based
   signal has been audited on real data yet.
 - The forward ledger covers price-only signals only. A session whose prices are

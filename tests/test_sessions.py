@@ -198,3 +198,37 @@ def test_dates_outside_the_calendar_raise() -> None:
         session_close_utc(too_late)
     with pytest.raises(ValueError, match="outside the NYSE calendar"):
         session_closes_utc(pd.DatetimeIndex([pd.Timestamp(too_early)]))
+
+
+class TestDecisionSession:
+    @staticmethod
+    def _ny(text: str) -> pd.Timestamp:
+        return pd.Timestamp(text, tz="America/New_York")
+
+    def test_close_boundary(self) -> None:
+        from signal_audit.sessions import decision_session
+
+        assert decision_session(self._ny("2024-01-09 15:59:59")) == dt.date(2024, 1, 9)
+        assert decision_session(self._ny("2024-01-09 16:00:00")) == dt.date(2024, 1, 9)
+        assert decision_session(self._ny("2024-01-09 16:00:01")) == dt.date(2024, 1, 10)
+
+    def test_weekend_and_holiday(self) -> None:
+        from signal_audit.sessions import decision_session
+
+        assert decision_session(self._ny("2024-01-13 12:00")) == dt.date(
+            2024, 1, 16
+        )  # Sat -> Tue (MLK)
+        assert decision_session(self._ny("2024-01-01 12:00")) == dt.date(2024, 1, 2)
+
+    def test_early_close(self) -> None:
+        from signal_audit.sessions import decision_session
+
+        assert decision_session(self._ny("2023-11-24 12:59")) == dt.date(2023, 11, 24)
+        assert decision_session(self._ny("2023-11-24 13:30")) == dt.date(2023, 11, 27)
+
+    def test_utc_input_and_naive_rejected(self) -> None:
+        from signal_audit.sessions import decision_session
+
+        assert decision_session(pd.Timestamp("2024-01-09 21:00", tz="UTC")) == dt.date(2024, 1, 9)
+        with pytest.raises(ValueError):
+            decision_session(pd.Timestamp("2024-01-09 12:00"))
