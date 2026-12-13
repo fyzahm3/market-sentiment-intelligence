@@ -1,4 +1,4 @@
-.PHONY: setup test lint fmt typecheck check demo leak-suite report-momentum \
+.PHONY: setup test lint fmt typecheck check demo leak-suite report-momentum report-momentum-6m \
 	ledger-record ledger-score ledger-verify site eval-sentiment readme readme-check
 
 setup:
@@ -29,10 +29,15 @@ leak-suite:
 report-momentum:
 	uv run sigaudit audit --signal momentum --universe universes/us_sector_etfs.txt --start 2000-01-01 --end 2026-10-31 --top-k 3 --permutations 500 --seed 0 --n-trials 1 --out reports
 
+# Pre-registered in docs/replications/sector_momentum.md (second momentum trial).
+report-momentum-6m:
+	uv run sigaudit audit --signal momentum_6m --universe universes/us_sector_etfs.txt --start 2000-01-01 --end 2026-10-31 --top-k 3 --permutations 500 --seed 0 --n-trials 2 --out reports
+
 # The same commands the daily Ledger workflow runs (.github/workflows/ledger.yml).
 # They need network access and write to records/.
 ledger-record:
 	uv run sigaudit ledger record --signal momentum --universe universes/us_sector_etfs.txt
+	uv run sigaudit ledger record --signal momentum_6m --universe universes/us_sector_etfs.txt
 	uv run sigaudit ledger record --signal random --universe universes/us_sector_etfs.txt
 
 ledger-score:

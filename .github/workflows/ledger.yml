@@ -67,6 +67,7 @@ jobs:
       - name: Record predictions
         run: |
           uv run sigaudit ledger record --signal momentum --universe universes/us_sector_etfs.txt
+          uv run sigaudit ledger record --signal momentum_6m --universe universes/us_sector_etfs.txt
           uv run sigaudit ledger record --signal random --universe universes/us_sector_etfs.txt
 
       - name: Verify ledger
