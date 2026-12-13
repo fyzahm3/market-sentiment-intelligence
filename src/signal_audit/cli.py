@@ -8,6 +8,7 @@ import math
 import os
 import time
 from collections.abc import Callable
+from concurrent.futures import ProcessPoolExecutor
 from pathlib import Path
 from typing import Annotated
 
@@ -17,6 +18,13 @@ from rich.console import Console
 from rich.table import Table
 
 from signal_audit import __version__
+from signal_audit.audit.power import (
+    DEFAULT_PLANTED_ICS,
+    DEFAULT_UNIVERSE_SIZES,
+    REAL_AUDIT_SESSIONS,
+    PowerConfig,
+    run_power_study,
+)
 from signal_audit.audit.report import AuditReport, Verdict
 from signal_audit.audit.runner import (
     audit_signal,
@@ -309,6 +317,81 @@ def leak_suite(
     console.print(leak_suite_line(summary))
     if not summary.passed:
         raise typer.Exit(code=1)
+
+
+def _csv_numbers(value: str, option: str, kind: type[int] | type[float]) -> list[float]:
+    try:
+        items = [kind(part) for part in value.split(",") if part.strip()]
+    except ValueError as exc:
+        raise typer.BadParameter(f"{option} must be comma-separated numbers") from exc
+    if not items:
+        raise typer.BadParameter(f"{option} needs at least one value")
+    return [float(x) for x in items]
+
+
+@app.command("power-study")
+def power_study(
+    seed: Annotated[int, typer.Option(help="Study seed; every run's seeds derive from it.")] = 0,
+    runs: Annotated[int, typer.Option(help="Synthetic markets per grid cell.")] = 30,
+    permutations: Annotated[int, typer.Option(help="Shuffles per permutation test.")] = 200,
+    sessions: Annotated[
+        int, typer.Option(help="Sessions per synthetic market.")
+    ] = REAL_AUDIT_SESSIONS,
+    sizes: Annotated[str, typer.Option(help="Comma-separated universe sizes.")] = ",".join(
+        str(n) for n in DEFAULT_UNIVERSE_SIZES
+    ),
+    ics: Annotated[str, typer.Option(help="Comma-separated planted ICs, in [0, 1).")] = ",".join(
+        f"{x:g}" for x in DEFAULT_PLANTED_ICS
+    ),
+    workers: Annotated[int, typer.Option(help="Worker processes; 1 runs in this process.")] = max(
+        1, (os.cpu_count() or 2) - 1
+    ),
+    out: Annotated[Path, typer.Option(help="Directory for power_study.json and .md.")] = Path(
+        "reports/power"
+    ),
+) -> None:
+    """Measure how large a planted edge must be for the audit to report EDGE_SURVIVES."""
+    if workers < 1:
+        raise typer.BadParameter("--workers must be at least 1")
+    config = PowerConfig(
+        seed=seed,
+        runs=runs,
+        n_permutations=permutations,
+        n_sessions=sessions,
+        universe_sizes=[int(n) for n in _csv_numbers(sizes, "--sizes", int)],
+        planted_ics=_csv_numbers(ics, "--ics", float),
+    )
+    total = len(config.universe_sizes) * len(config.planted_ics) * config.runs
+    console.print(
+        f"[dim]Synthetic data with a planted edge. {total} audits on {workers} "
+        "worker(s). These results say nothing about real markets.[/dim]"
+    )
+    started = time.monotonic()
+    step = max(1, total // 20)
+
+    def progress(done: int, of: int) -> None:
+        if done % step == 0 or done == of:
+            console.print(f"  {done}/{of} audits ({time.monotonic() - started:.0f}s)")
+
+    if workers == 1:
+        study = run_power_study(config, progress=progress)
+    else:
+        with ProcessPoolExecutor(max_workers=workers) as pool:
+            study = run_power_study(
+                config,
+                map_fn=lambda fn, tasks: pool.map(fn, tasks, chunksize=1),
+                progress=progress,
+            )
+
+    out.mkdir(parents=True, exist_ok=True)
+    json_path, md_path = out / "power_study.json", out / "power_study.md"
+    json_path.write_text(study.model_dump_json(indent=2), encoding="utf-8")
+    md_path.write_text(study.to_markdown(), encoding="utf-8")
+    console.print(f"Finished in {time.monotonic() - started:.0f}s.")
+    for n, ic in study.minimum_detectable_ic.items():
+        found = "not reached in grid" if ic is None else f"planted IC {ic:.4f}"
+        console.print(f"  Minimum detectable edge, {n} tickers: {found}")
+    console.print(f"Written to {md_path} and {json_path}")
 
 
 # Calendar days of prices downloaded before ``as_of`` when recording. Enough for

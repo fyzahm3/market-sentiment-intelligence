@@ -13,6 +13,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
+import numpy as np
 import pandas as pd
 
 from signal_audit.data.market import MarketData
@@ -75,6 +76,28 @@ def run_backtest(scores: pd.DataFrame, data: MarketData, config: BacktestConfig)
         turnover=turnover.iloc[keep],
         weights=held.iloc[keep],
     )
+
+
+def rank_ic(scores: pd.DataFrame, data: MarketData) -> pd.Series:
+    """Daily cross-sectional Spearman correlation between scores and what they earn.
+
+    The score row for T is paired with the open-to-open return from T+1 to
+    T+2, the return ``run_backtest`` credits to a position decided at T.
+    Only tickers with both a score and a return count. Indexed by decision
+    date; dates with fewer than two such tickers, or no spread in either
+    ranking, are dropped.
+    """
+    aligned = align_scores(scores, data)
+    earned = open_to_open_returns(data).shift(-1)
+    both = aligned.notna() & earned.notna()
+    score_ranks = aligned.where(both).rank(axis=1)
+    return_ranks = earned.where(both).rank(axis=1)
+    a = score_ranks.sub(score_ranks.mean(axis=1), axis=0)
+    b = return_ranks.sub(return_ranks.mean(axis=1), axis=0)
+    denominator = np.sqrt((a**2).sum(axis=1) * (b**2).sum(axis=1))
+    valid = (both.sum(axis=1) >= 2) & (denominator > 0)
+    ic: pd.Series = (a * b).sum(axis=1)[valid] / denominator[valid]
+    return ic.astype(float)
 
 
 @dataclass(frozen=True)

@@ -70,5 +70,19 @@ class EngagementSignal:
         return engagement_scores(data, snapshot="visible")
 
 
+@dataclass(frozen=True)
+class OpenToCloseSignal:
+    """Log move from the open to the close of the same session.
+
+    Everything it reads is known at the close of T. On the power study's
+    synthetic market this move reveals the planted factor exactly.
+    """
+
+    name: str = "open_to_close"
+
+    def compute(self, data: MarketData) -> pd.DataFrame:
+        return (data.closes / data.opens).apply(np.log)
+
+
 def honest_signals() -> list[Signal]:
     return [MomentumSignal(), RandomSignal(), MentionSpikeSignal(), EngagementSignal()]
