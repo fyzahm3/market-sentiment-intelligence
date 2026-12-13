@@ -196,9 +196,11 @@ def test_missing_key_raises_naming_it() -> None:
 @pytest.mark.parametrize(
     ("raw", "expected"),
     [
-        ("2024-01-05T16:30:12.000Z", "2024-01-05 16:30:12+00:00"),
-        ("2024-01-05T16:30:12Z", "2024-01-05 16:30:12+00:00"),
-        ("2024-01-05T16:30:12", "2024-01-05 16:30:12+00:00"),
+        # Z and zone-less values are read as New York time (conservative).
+        ("2024-01-05T16:30:12.000Z", "2024-01-05 21:30:12+00:00"),
+        ("2024-01-05T16:30:12Z", "2024-01-05 21:30:12+00:00"),
+        ("2024-01-05T16:30:12", "2024-01-05 21:30:12+00:00"),
+        ("2024-07-05T16:30:12.000Z", "2024-07-05 20:30:12+00:00"),
         ("2024-01-05T11:30:12-05:00", "2024-01-05 16:30:12+00:00"),
         ("2024-01-05T11:30:12.000-0500", "2024-01-05 16:30:12+00:00"),
     ],
@@ -289,11 +291,13 @@ def test_fetch_is_idempotent_and_writes_point_in_time_index(tmp_path: Path) -> N
     frame = store.frame
     assert len(frame) == 2
     row = frame[frame["accession"] == "0000320193-24-000010"].iloc[0]
-    assert row["knowledge_time"] == row["event_time"] == pd.Timestamp("2024-03-05T21:30:12Z")
-    assert row["session"] == "2024-03-06"  # accepted 16:30 ET, after the close
+    # "21:30:12Z" is read as 21:30 New York time (EST), i.e. 02:30 UTC next day.
+    assert row["knowledge_time"] == row["event_time"] == pd.Timestamp("2024-03-06T02:30:12Z")
+    assert row["session"] == "2024-03-06"  # accepted after the close of 2024-03-05
     assert row["items"] == "2.02,9.01"
     assert row["n_chars"] == len("Hello world")
-    assert len(store.as_of(pd.Timestamp("2024-03-05T22:00:00Z"))) == 1
+    assert len(store.as_of(pd.Timestamp("2024-03-05T22:00:00Z"))) == 0
+    assert len(store.as_of(pd.Timestamp("2024-03-06T03:00:00Z"))) == 1
 
 
 def test_failed_fetch_is_counted_not_swallowed(tmp_path: Path) -> None:
@@ -416,3 +420,24 @@ def test_cli_fetch_with_user_agent(tmp_path: Path, monkeypatch: pytest.MonkeyPat
     assert "fetched: 2" in result.output
     assert (tmp_path / "cache" / "edgar" / "index.parquet").exists()
     assert site.requests[1].headers["user-agent"] == UA
+
+
+def test_acceptance_never_earlier_than_reading_z_as_utc() -> None:
+    # Whatever the true zone of EDGAR's "Z" values, the chosen reading must
+    # not make a filing known earlier than the literal UTC reading would.
+    for raw in ("2024-01-05T09:00:00.000Z", "2024-07-05T15:59:59.000Z", "2024-03-10T02:30:00Z"):
+        literal = pd.Timestamp(raw.replace("Z", "+00:00"))
+        assert parse_acceptance(raw) >= literal
+
+
+def test_range_uses_acceptance_date_not_filing_date() -> None:
+    # Accepted 18:00 ET on the last day: filingDate is the next business day,
+    # but it belongs in the range. Accepted 18:00 ET the day before the start:
+    # filingDate equals the start, but it does not belong.
+    rows = [
+        ("0000000001-24-000001", "2024-02-01", "2024-01-31T18:00:00.000Z", "8-K", "2.02", "a.htm"),
+        ("0000000001-24-000002", "2024-01-02", "2023-12-29T18:00:00.000Z", "8-K", "8.01", "b.htm"),
+    ]
+    c = client(Site(block(rows)))
+    found = list_8k_filings(c, "AAPL", "0000320193", dt.date(2024, 1, 1), dt.date(2024, 1, 31))
+    assert [f.accession for f in found] == ["0000000001-24-000001"]

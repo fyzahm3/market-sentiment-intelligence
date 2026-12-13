@@ -9,7 +9,10 @@ timestamp. The backtest decides at the close of T and trades at the open of
 T+1, so a filing accepted after the close of T can only inform the decision at
 the close of T+1. ``session_for_knowledge_time`` maps a timestamp to the first
 NYSE session whose close is at or after it, which is the first decision date on
-which the filing may be used.
+which the filing may be used. Values suffixed ``Z`` or without a zone are read
+as New York time (see ``parse_acceptance``): until confirmed live this is the
+reading that can only delay a filing, never move it earlier. The requested
+date range applies to the acceptance date in New York, not ``filingDate``.
 
 Fair access (https://www.sec.gov/os/webmaster-faq#developers): at most 10
 requests per second, and a declared User-Agent with a name and contact email.
@@ -40,9 +43,7 @@ from typing import Any
 import httpx
 import pandas as pd
 
-from signal_audit.sessions import (
-    decision_session,
-)
+from signal_audit.sessions import NEW_YORK, decision_session
 
 TICKERS_URL = "https://www.sec.gov/files/company_tickers.json"
 SUBMISSIONS_URL = "https://data.sec.gov/submissions/"
@@ -98,27 +99,35 @@ def pad_cik(cik: int | str) -> str:
     return f"{int(digits):010d}"
 
 
+# Days of slack around the requested range when selecting on filingDate.
+FILING_DATE_PAD_DAYS = 7
+
 _ACCEPTANCE = re.compile(r"^(\d{4}-\d{2}-\d{2})T(\d{2}:\d{2}:\d{2})(\.\d+)?(Z|[+-]\d{2}:?\d{2})?$")
 
 
 def parse_acceptance(value: str) -> pd.Timestamp:
     """Parse ``acceptanceDateTime`` into a tz-aware UTC timestamp.
 
-    Accepts ``2024-01-05T16:30:12.000Z`` and the same with a numeric offset or
-    with no zone at all (read as UTC, which is how EDGAR publishes it). Anything
-    else raises ``ValueError``.
+    A value with a numeric offset is read as given. A value suffixed ``Z`` or
+    with no zone is read as New York wall-clock time. That is deliberate: the
+    zone of the submissions API's ``Z`` values has not been confirmed against a
+    live response, EDGAR's own headers give acceptance times in Eastern time,
+    and reading them as Eastern can only make a filing known later than (or at
+    the same time as) reading them as UTC, never earlier, so it cannot create
+    look-ahead. Anything else raises ``ValueError``.
     """
     match = _ACCEPTANCE.fullmatch(str(value).strip())
     if match is None:
         raise ValueError(f"unrecognised acceptanceDateTime: {value!r}")
     day, clock, fraction, zone = match.groups()
     text = f"{day}T{clock}{fraction or ''}"
-    if zone is None or zone == "Z":
-        text += "+00:00"
-    else:
-        text += zone if ":" in zone else f"{zone[:3]}:{zone[3:]}"
     try:
-        stamp = pd.Timestamp(text)
+        if zone is None or zone == "Z":
+            stamp = pd.Timestamp(text).tz_localize(
+                NEW_YORK, ambiguous=False, nonexistent="shift_forward"
+            )
+        else:
+            stamp = pd.Timestamp(text + (zone if ":" in zone else f"{zone[:3]}:{zone[3:]}"))
     except ValueError as exc:
         raise ValueError(f"unrecognised acceptanceDateTime: {value!r}") from exc
     return stamp.tz_convert("UTC")
@@ -336,6 +345,10 @@ def list_8k_filings(
     those whose ``filingFrom``..``filingTo`` range overlaps the request are
     fetched.
     """
+    # filingDate is the next business day for filings accepted after 17:30 ET,
+    # so select on a padded filingDate window and then on the acceptance date.
+    padded_start = start - dt.timedelta(days=FILING_DATE_PAD_DAYS)
+    padded_end = end + dt.timedelta(days=FILING_DATE_PAD_DAYS)
     top = client.get_json(f"{SUBMISSIONS_URL}CIK{cik}.json")
     filings = _need(top, "filings", f"CIK{cik}")
     blocks = [(_need(filings, "recent", f"CIK{cik} filings"), f"CIK{cik} filings.recent")]
@@ -343,7 +356,7 @@ def list_8k_filings(
         name = _need(extra, "name", f"CIK{cik} filings.files entry")
         first = dt.date.fromisoformat(_need(extra, "filingFrom", f"{name}"))
         last = dt.date.fromisoformat(_need(extra, "filingTo", f"{name}"))
-        if last >= start and first <= end:
+        if last >= padded_start and first <= padded_end:
             blocks.append((client.get_json(f"{SUBMISSIONS_URL}{name}"), name))
 
     found: dict[str, Filing] = {}
@@ -352,7 +365,10 @@ def list_8k_filings(
             if row["form"] not in FORMS:
                 continue
             filed = dt.date.fromisoformat(row["filingDate"])
-            if not start <= filed <= end:
+            if not padded_start <= filed <= padded_end:
+                continue
+            accepted = parse_acceptance(row["acceptanceDateTime"])
+            if not start <= accepted.tz_convert(NEW_YORK).date() <= end:
                 continue
             accession = str(row["accessionNumber"])
             found[accession] = Filing(
@@ -362,7 +378,7 @@ def list_8k_filings(
                 form=str(row["form"]),
                 items=str(row["items"]),
                 filing_date=filed,
-                event_time=parse_acceptance(row["acceptanceDateTime"]),
+                event_time=accepted,
                 primary_document=str(row["primaryDocument"]),
             )
     return sorted(found.values(), key=lambda f: (f.event_time, f.accession), reverse=True)
