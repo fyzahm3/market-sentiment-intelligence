@@ -301,6 +301,10 @@ Implementation:
   - Output is deterministic: no timestamps, rows sorted by signal then file name,
     cost columns sorted numerically. Rendering is pure (`site/readme.py`).
 - Replication of one published result documented.
+  - `docs/replications/sector_momentum.md`: pre-registered out-of-sample test of
+    industry momentum (Moskowitz and Grinblatt 1999) with `momentum_6m` on the
+    sector ETFs. The design was committed before the run; the result was added
+    in a later commit. Reproduce with `make report-momentum-6m`.
 - Posted to target communities.
 
 ## 5. Tooling

@@ -154,7 +154,7 @@ def test_audit_rejects_unknown_signal(universe_file: Path, monkeypatch: pytest.M
     for name in ("nonsense", "mention_spike"):
         result = runner.invoke(app, _audit_args(universe_file, "--signal", name))
         assert result.exit_code == 2, result.output
-        assert "momentum, random" in result.output
+        assert "momentum, momentum_6m, random" in result.output
     assert loader.calls == []
 
 
@@ -246,7 +246,8 @@ def test_ledger_record_appends_latest_session(
     result = runner.invoke(app, _record(universe_file, ledger))
     assert result.exit_code == 0, result.output
     assert "Recorded" in result.output
-    assert loader.calls == [(sorted(DEFAULT_TICKERS), "2024-10-02", "2025-01-01", True)]
+    start = (dt.date(2024, 12, 31) - dt.timedelta(days=cli.RECORD_HISTORY_DAYS)).isoformat()
+    assert loader.calls == [(sorted(DEFAULT_TICKERS), start, "2025-01-01", True)]
 
     (entry,) = Ledger(ledger).entries()
     assert (entry.signal, entry.universe, entry.top_k) == ("momentum", "test_universe", 3)
@@ -477,3 +478,23 @@ def test_collect_reddit_skips_without_credentials(
     assert result.exit_code == 0
     assert "skipped: SIGAUDIT_REDDIT_CLIENT_ID/SECRET not set" in result.output
     assert not (tmp_path / "data").exists()
+
+
+def test_momentum_6m_is_the_preregistered_signal() -> None:
+    from signal_audit import cli
+    from signal_audit.signals.examples import MomentumSignal
+
+    signal = cli.PRICE_SIGNALS["momentum_6m"]()
+    assert isinstance(signal, MomentumSignal)
+    assert (signal.lookback, signal.name) == (126, "momentum_6m")
+
+
+def test_record_history_covers_every_price_signal_lookback() -> None:
+    # Sessions to calendar days: at most 5 sessions per 7 days, plus a month of
+    # holiday and early-close room. Too little history means no score at all.
+    from signal_audit import cli
+
+    for name, make in cli.PRICE_SIGNALS.items():
+        lookback = getattr(make(), "lookback", 0)
+        needed = lookback * 7 // 5 + 30
+        assert needed <= cli.RECORD_HISTORY_DAYS, name

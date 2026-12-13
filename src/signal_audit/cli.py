@@ -158,6 +158,8 @@ def _summary_row(report: AuditReport) -> list[str]:
 # source that does not exist for real data yet (milestone M2).
 PRICE_SIGNALS: dict[str, Callable[[], Signal]] = {
     "momentum": MomentumSignal,
+    # Pre-registered in docs/replications/sector_momentum.md.
+    "momentum_6m": lambda: MomentumSignal(lookback=126, name="momentum_6m"),
     "random": RandomSignal,
 }
 
@@ -308,9 +310,9 @@ def leak_suite(
 
 
 # Calendar days of prices downloaded before ``as_of`` when recording. Enough for
-# the longest lookback among PRICE_SIGNALS (momentum: 20 sessions) with room
-# for holidays.
-RECORD_HISTORY_DAYS = 90
+# the longest lookback among PRICE_SIGNALS (momentum_6m: 126 sessions, about 183
+# calendar days) with room for holidays. A test checks it stays long enough.
+RECORD_HISTORY_DAYS = 220
 # Calendar days of prices downloaded before the earliest entry being scored, so
 # the session before it (which sets turnover) is always included.
 SCORE_HISTORY_DAYS = 10

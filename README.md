@@ -188,6 +188,7 @@ the cost sensitivity.
 | Signal | Universe | Period | Verdict | Permutation p | Deflated Sharpe | Sharpe at 0 bps | Sharpe at 10 bps | Sharpe at 25 bps | Buy-and-hold Sharpe | Report |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
 | momentum | us_sector_etfs | 2000-01-03 to 2026-10-30 | `NO_EDGE` | 0.878 | 0.54 | 0.45 | 0.02 | -0.62 | 0.57 | [report](reports/momentum_us_sector_etfs.md) |
+| momentum_6m | us_sector_etfs | 2000-01-03 to 2026-10-30 | `NO_EDGE` | 0.257 | 0.93 | 0.58 | 0.38 | 0.09 | 0.57 | [report](reports/momentum_6m_us_sector_etfs.md) |
 
 ### Planted-leak suite
 
@@ -231,7 +232,8 @@ legacy/             the earlier trading-bot version of this project, kept for re
 Done: real prices (M1), the live forward ledger for price-only signals (M3) and
 the public site (M4). In progress: sentiment models and their evaluation (M5;
 the code exists, no model has been run) and launch (M6; the README results
-block is generated). Waiting: Reddit data (M2), which needs API access.
+block is generated, and a pre-registered out-of-sample test of industry
+momentum is in [docs/replications/sector_momentum.md](docs/replications/sector_momentum.md)). Waiting: Reddit data (M2), which needs API access.
 Milestones and acceptance criteria are in [docs/SPEC.md](docs/SPEC.md).
 
 ## Limitations
