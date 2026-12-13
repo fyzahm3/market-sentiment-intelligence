@@ -10,6 +10,8 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
       - uses: astral-sh/setup-uv@v5
       - run: uv sync --all-extras --frozen
       - run: uv run ruff check .
@@ -18,3 +20,13 @@ jobs:
       - run: uv run pytest
       - run: uv run sigaudit leak-suite
       - run: uv run sigaudit readme --check
+      - run: uv run sigaudit integrity
+      - name: Frozen and ledger-owned paths are untouched
+        if: github.event_name == 'pull_request'
+        run: |
+          changed="$(git diff --name-only "origin/${{ github.base_ref }}...HEAD" -- records legacy)"
+          if [ -n "$changed" ]; then
+            echo "This PR changes paths that only the ledger workflow writes (records/) or that are frozen (legacy/):"
+            echo "$changed"
+            exit 1
+          fi

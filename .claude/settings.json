@@ -1,0 +1,11 @@
+{
+  "permissions": {
+    "deny": [
+      "Edit(records/**)",
+      "Edit(legacy/**)",
+      "Edit(reports/**)",
+      "Edit(.env*)",
+      "Read(.env)"
+    ]
+  }
+}

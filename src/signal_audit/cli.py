@@ -32,6 +32,7 @@ from signal_audit.data.market import MarketData
 from signal_audit.data.sanity import FAILING_KINDS, check_prices
 from signal_audit.data.synthetic import synthetic_market
 from signal_audit.data.universe import load_universe
+from signal_audit.integrity import run_integrity
 from signal_audit.ledger import Ledger, LedgerError, OutcomeLog, coverage
 from signal_audit.ledger.ledger import prediction_deadline
 from signal_audit.ledger.outcomes import (
@@ -862,3 +863,26 @@ def readme(
         return
     readme_path.write_text(new, encoding="utf-8")
     console.print(f"Wrote results block to {readme_path}.")
+
+
+@app.command("integrity")
+def integrity(
+    root: Annotated[
+        Path, typer.Option(help="Repository root holding reports/, records/ and docs/.")
+    ] = Path("."),
+) -> None:
+    """Fail if a committed result could have been hand-edited or produced out of order."""
+    results = run_integrity(root)
+    for check in results:
+        if check.passed:
+            detail = f" ({'; '.join(check.notes)})" if check.notes else ""
+            console.print(f"[green]PASS[/green] {check.name}{detail}", highlight=False)
+        else:
+            console.print(f"[bold red]FAIL[/bold red] {check.name}", highlight=False)
+            for problem in check.problems:
+                console.print(f"  - {problem}", highlight=False, markup=False)
+    failed = [c for c in results if not c.passed]
+    if failed:
+        console.print(f"[bold red]{len(failed)} of {len(results)} checks failed.[/bold red]")
+        raise typer.Exit(code=1)
+    console.print(f"All {len(results)} checks passed.")

@@ -1,5 +1,5 @@
 .PHONY: setup test lint fmt typecheck check demo leak-suite report-momentum report-momentum-6m \
-	ledger-record ledger-score ledger-verify site labelled-phrasebank eval-sentiment readme readme-check
+	ledger-record ledger-score ledger-verify site labelled-phrasebank eval-sentiment readme readme-check integrity
 
 setup:
 	uv sync --all-extras
@@ -18,7 +18,7 @@ fmt:
 typecheck:
 	uv run mypy
 
-check: lint typecheck test readme-check
+check: lint typecheck test readme-check integrity
 
 demo:
 	uv run sigaudit demo
@@ -52,6 +52,10 @@ readme:
 
 readme-check:
 	uv run sigaudit readme --check
+
+# Fail if a committed result could have been hand-edited or produced out of order.
+integrity:
+	uv run sigaudit integrity
 
 site:
 	uv run sigaudit site build --out _site

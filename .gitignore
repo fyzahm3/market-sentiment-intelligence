@@ -36,3 +36,7 @@ artifacts/models/
 
 # Built static site
 _site/
+
+# Claude Code: commit only the shared project settings
+.claude/*
+!.claude/settings.json
