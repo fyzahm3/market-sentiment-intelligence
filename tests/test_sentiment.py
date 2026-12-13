@@ -832,3 +832,87 @@ def test_cli_reports_spend_when_a_paid_run_fails_partway(
     assert "Spend so far: $0.0123" in flat
     assert "status_529" in flat
     assert not out.exists()
+
+
+# --- Financial PhraseBank adapter and the in-sample caveat ----------------------------
+
+
+def test_parse_phrasebank_splits_on_the_last_at_sign() -> None:
+    from signal_audit.data.adapters.phrasebank import parse_phrasebank
+
+    raw = "Profit rose to EUR 5m @ year end .@positive\r\nSales fell .@negative\n\n".encode(
+        "latin-1"
+    )
+    assert parse_phrasebank(raw) == [
+        ("Profit rose to EUR 5m @ year end .", "positive"),
+        ("Sales fell .", "negative"),
+    ]
+    assert parse_phrasebank("Café opens .@neutral".encode("latin-1")) == [
+        ("Café opens .", "neutral")
+    ]
+
+
+@pytest.mark.parametrize("line", ["no label here", "Sales fell .@bearish", "@positive"])
+def test_parse_phrasebank_rejects_malformed_lines(line: str) -> None:
+    from signal_audit.data.adapters.phrasebank import parse_phrasebank
+
+    with pytest.raises(ValueError, match="line 1"):
+        parse_phrasebank(line.encode("latin-1"))
+
+
+def test_read_subset_and_write_csv_round_trip(tmp_path: Path) -> None:
+    import zipfile
+
+    from signal_audit.data.adapters.phrasebank import SUBSET_DIR, read_subset, write_csv
+    from signal_audit.sentiment.labelled import load_labelled
+
+    archive = tmp_path / "pb.zip"
+    with zipfile.ZipFile(archive, "w") as z:
+        z.writestr(f"{SUBSET_DIR}/Sentences_AllAgree.txt", 'Up , "strongly" .@positive\n')
+    rows = read_subset(archive, "all")
+    out = tmp_path / "labelled" / "financial_phrasebank.csv"
+    write_csv(rows, out)
+    docs = load_labelled(out)
+    assert [(d.text, d.label) for d in docs] == [('Up , "strongly" .', "positive")]
+    with pytest.raises(ValueError, match="subset"):
+        read_subset(archive, "90")
+
+
+def _eval_with(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, trained_on: tuple[str, ...], name: str
+) -> tuple[Any, Path]:
+    model = KeywordFixtureModel()
+    model.trained_on = trained_on  # type: ignore[attr-defined]
+    monkeypatch.setitem(cli.SENTIMENT_MODELS, "finbert", lambda _: model)
+    labelled = _labelled_file(tmp_path)
+    renamed = labelled.with_name(name)
+    labelled.rename(renamed)
+    out = tmp_path / "out"
+    result = runner.invoke(
+        app, ["eval-sentiment", "--labelled", str(renamed), "--model", "finbert", "--out", str(out)]
+    )
+    assert result.exit_code == 0, result.output
+    return result, out / "sentiment_eval_finbert.json"
+
+
+def test_eval_flags_a_model_trained_on_the_labelled_set(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    result, saved = _eval_with(
+        tmp_path, monkeypatch, ("financial_phrasebank",), "financial_phrasebank.csv"
+    )
+    caveats = json.loads(saved.read_text())["caveats"]
+    assert len(caveats) == 1 and "in-sample" in caveats[0]
+    assert "Caveat" in result.output
+    assert "**Caveat:**" in saved.with_suffix(".md").read_text()
+
+
+def test_eval_has_no_caveat_for_an_unseen_labelled_set(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _, saved = _eval_with(tmp_path, monkeypatch, ("financial_phrasebank",), "other_set.csv")
+    assert json.loads(saved.read_text())["caveats"] == []
+
+
+def test_finbert_declares_phrasebank_as_training_data() -> None:
+    assert "financial_phrasebank" in FinBertModel.trained_on

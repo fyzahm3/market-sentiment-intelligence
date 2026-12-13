@@ -286,6 +286,17 @@ Implementation:
   al. 2014, CC BY-NC-SA 3.0), placed at `data/labelled/financial_phrasebank.csv`
   by the user (`data/labelled/` is gitignored).
 
+- `sigaudit fetch-phrasebank` / `make labelled-phrasebank`
+  (`data/adapters/phrasebank.py`): downloads the original Financial PhraseBank
+  zip from the Hugging Face dataset `takala/financial_phrasebank` into gitignored
+  `data/labelled/raw/`, parses `sentence@label` lines (Latin-1, split on the last
+  `@`; a malformed line raises) and writes one agreement subset (default: all
+  annotators agree) as `text,label` CSV. The data is never committed.
+- Models declare `trained_on` (FinBERT: `financial_phrasebank`). When the
+  labelled set's id (`--labelled-set-id`, default the file stem) is one of them,
+  the eval report carries an in-sample caveat at the top, in its JSON
+  `caveats` and on the console.
+
 ### M6 — Launch
 - README generated from report cards.
   - `sigaudit readme` (`make readme`) rewrites only the lines between

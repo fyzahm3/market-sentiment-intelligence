@@ -62,6 +62,9 @@ class FinBertModel:
     """Local FinBERT classifier. Deterministic: eval mode, no sampling."""
 
     name = "finbert"
+    # Labelled sets this model was fine-tuned on. Evaluating on one of them is
+    # in-sample, and the eval report says so.
+    trained_on: tuple[str, ...] = ("financial_phrasebank",)
 
     def __init__(self, model_id: str = FINBERT_MODEL_ID, batch_size: int = 32) -> None:
         try:
@@ -75,12 +78,14 @@ class FinBertModel:
         self._batch_size = batch_size
         self._torch = torch
         try:
-            self._pipe = pipeline("text-classification", model=model_id, top_k=None, device=-1)
+            # Any: transformers' stubs do not describe top_k=None batch output.
+            self._pipe: Any = pipeline("text-classification", model=model_id, top_k=None, device=-1)
         except OSError as exc:
             # transformers and huggingface_hub report missing or undownloadable
             # weights (offline, hub down, rate limited) as OSError subclasses.
             raise ModelUnavailable(f"could not load {model_id} weights: {exc}") from exc
-        self._pipe.model.eval()
+        network: Any = self._pipe.model
+        network.eval()
 
     @property
     def model_id(self) -> str:

@@ -76,7 +76,8 @@ OUTPUT_SCHEMA: dict[str, object] = {
     "required": ["label", "confidence"],
     "additionalProperties": False,
 }
-OUTPUT_CONFIG: dict[str, object] = {
+# Typed loosely: the SDK accepts this dict at runtime, and its TypedDicts vary by version.
+OUTPUT_CONFIG: Any = {
     "effort": "low",
     "format": {"type": "json_schema", "schema": OUTPUT_SCHEMA},
 }
