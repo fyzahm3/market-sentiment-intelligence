@@ -1,5 +1,5 @@
 .PHONY: setup test lint fmt typecheck check demo leak-suite report-momentum report-momentum-6m \
-	ledger-record ledger-score ledger-verify site labelled-phrasebank eval-sentiment readme readme-check integrity report-power
+	ledger-record ledger-score ledger-verify site labelled-phrasebank eval-sentiment readme readme-check integrity report-power edgar-8k
 
 setup:
 	uv sync --all-extras
@@ -76,3 +76,12 @@ labelled-phrasebank:
 eval-sentiment:
 	uv run sigaudit eval-sentiment --labelled $(LABELLED) --model finbert
 	uv run sigaudit eval-sentiment --labelled $(LABELLED) --model claude
+
+# SEC EDGAR 8-K filings into gitignored data/cache/edgar. Needs network and
+# SEC_USER_AGENT ("Your Name you@example.com"); skips with a message without it.
+# Not part of `make check`. Example: make edgar-8k UNIVERSE=my_tickers.txt START=2024-01-01 END=2024-12-31
+UNIVERSE ?= universes/us_sector_etfs.txt
+START ?= 2024-01-01
+END ?= 2024-12-31
+edgar-8k:
+	uv run sigaudit edgar-fetch --universe $(UNIVERSE) --start $(START) --end $(END)

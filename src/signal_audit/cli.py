@@ -33,6 +33,7 @@ from signal_audit.audit.runner import (
     summarize_leak_suite,
 )
 from signal_audit.config import get_settings
+from signal_audit.data.adapters.edgar import EdgarClient, fetch_8k_filings
 from signal_audit.data.adapters.phrasebank import download_zip, read_subset, write_csv
 from signal_audit.data.adapters.prices import PriceCacheError, PriceSource, load_prices_cached
 from signal_audit.data.collector import collect_from_settings
@@ -680,6 +681,50 @@ def collect_reddit(
         console.print(f"[yellow]{summary.describe()}[/yellow]")
         return
     console.print(summary.describe())
+
+
+@app.command("edgar-fetch")
+def edgar_fetch(
+    universe: Annotated[
+        Path,
+        typer.Option(
+            exists=True, dir_okay=False, help="Tickers: one per line, # comments allowed."
+        ),
+    ],
+    start: Annotated[str, typer.Option(help="First filing date, YYYY-MM-DD.")],
+    end: Annotated[str, typer.Option(help="Last filing date, YYYY-MM-DD.")],
+    max_filings: Annotated[
+        int | None, typer.Option(min=1, help="Stop after this many filings in total.")
+    ] = None,
+) -> None:
+    """Download 8-K filings from SEC EDGAR into data/cache/edgar (gitignored).
+
+    The SEC requires a declared name and contact email: set SEC_USER_AGENT.
+    Without it this skips and says so.
+    """
+    user_agent = os.environ.get("SEC_USER_AGENT", "").strip()
+    if not user_agent:
+        console.print(
+            "[yellow]SKIPPED: set SEC_USER_AGENT to your name and contact email "
+            '(e.g. "Your Name you@example.com"); the SEC requires it. Nothing was fetched.[/yellow]'
+        )
+        return
+    try:
+        tickers = load_universe(universe)
+    except ValueError as exc:
+        raise typer.BadParameter(str(exc), param_hint="--universe") from exc
+    first = dt.date.fromisoformat(_iso_date(start, "--start"))
+    last = dt.date.fromisoformat(_iso_date(end, "--end"))
+    client = EdgarClient(user_agent)
+    try:
+        summary = fetch_8k_filings(
+            client, tickers, first, last, get_settings().data_dir, max_filings=max_filings
+        )
+    finally:
+        client.close()
+    console.print(summary.describe(), markup=False)
+    if summary.failed:
+        raise typer.Exit(code=1)
 
 
 # Sentiment models for ``eval-sentiment``, keyed by --model. Each factory takes

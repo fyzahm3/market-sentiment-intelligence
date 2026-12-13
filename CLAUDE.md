@@ -25,6 +25,7 @@ make leak-suite   # planted-leak detection results
 make report-momentum  # real prices via yfinance (needs network); writes reports/
 make report-momentum-6m  # pre-registered industry-momentum test (docs/replications/)
 make report-power     # power study: minimum detectable edge on synthetic data (slow)
+make edgar-8k        # SEC EDGAR 8-K filings into data/cache/edgar (network; needs SEC_USER_AGENT)
 make ledger-record    # record momentum and random for the last session (network)
 make ledger-score     # append outcomes of finished predictions (network)
 make ledger-verify    # check the ledger and outcomes hash chains
