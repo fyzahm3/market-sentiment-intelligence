@@ -32,6 +32,10 @@ open-to-open return after that session has completed yet.
 Engagement is drawn from its own generator, ``default_rng([seed, 1])``, so
 turning it on or off leaves prices and documents unchanged.
 
+``factor_market`` builds a different, price-only market for the power study:
+the close of each session reveals a factor that predicts the return a position
+decided at that close earns. See ``FactorMarketParams``.
+
 This data says nothing about real markets.
 """
 
@@ -39,6 +43,7 @@ from __future__ import annotations
 
 import numpy as np
 import pandas as pd
+from pydantic import BaseModel
 
 from signal_audit.data.market import MarketData
 from signal_audit.data.pit import PointInTimeStore
@@ -194,3 +199,99 @@ def _synthetic_engagement(
         }
     )
     return PointInTimeStore(frame)
+
+
+# --- Planted-edge factor market (power study) -------------------------------
+
+
+class FactorMarketParams(BaseModel):
+    """Shape of the synthetic market used by the power study.
+
+    Daily open-to-open return of ticker ``i`` from the open of ``t`` to the
+    open of ``t+1``::
+
+        r[t, i] = beta_i * m[t] + e[t, i] + edge * x[t-1, i]
+        m[t]    = market_drift + market_vol * z[t]
+        e[t, i] = idio_vol * eps[t, i]
+        edge    = idio_vol * planted_ic / sqrt(1 - planted_ic**2)
+
+    ``x`` is a per-ticker factor: AR(1) with ``persistence`` and unit variance,
+    independent across tickers. ``x[t]`` is revealed by the close of ``t``:
+    ``close[t] = open[t] * exp(reveal_scale * x[t])``, so the open-to-close
+    log move of session ``t`` is ``reveal_scale * x[t]`` exactly. A position
+    decided at that close is entered at the open of ``t+1`` and earns
+    ``r[t+1]``, which is where ``x[t]`` shows up.
+
+    ``planted_ic`` is the cross-sectional Pearson correlation between ``x[t]``
+    and the idiosyncratic part of ``r[t+1]`` (``e + edge * x``). Beta
+    dispersion and rank correlation make the realised Spearman IC slightly
+    smaller; the power study measures it rather than assuming it.
+
+    Defaults: market factor 1% a day with a drift of 3 bp a day (an equity-like
+    premium, Sharpe near 0.48 for the factor alone), idiosyncratic 0.8% a day,
+    betas uniform on [0.8, 1.2]. That gives each ticker roughly 1.3% daily vol
+    and pairwise correlation near 0.6, in the range of US sector ETFs. A
+    persistence of 0.95 matches the day-to-day autocorrelation of a 20-session
+    trailing-return score (19 of its 20 returns are shared), so turnover and
+    cost drag are of the same order as the momentum signal's. Returns are
+    Gaussian: no fat tails, volatility clustering or regime changes.
+    """
+
+    market_vol: float = 0.01
+    market_drift: float = 0.0003
+    idio_vol: float = 0.008
+    beta_low: float = 0.8
+    beta_high: float = 1.2
+    persistence: float = 0.95
+    reveal_scale: float = 0.005
+    start: str = "2000-01-03"
+
+
+def factor_market(
+    n_days: int,
+    n_tickers: int,
+    *,
+    planted_ic: float,
+    seed: int,
+    params: FactorMarketParams | None = None,
+) -> MarketData:
+    """A market where the close of T reveals a factor that predicts the return a position earns.
+
+    Every random draw comes from ``default_rng(seed)`` in a fixed order that
+    does not depend on ``planted_ic``, so the same seed with different
+    strengths gives the same market noise and factor (common random numbers).
+    """
+    if not 0.0 <= planted_ic < 1.0:
+        raise ValueError("planted_ic must be in [0, 1)")
+    if n_days < 3 or n_tickers < 2:
+        raise ValueError("need at least 3 days and 2 tickers")
+    p = params or FactorMarketParams()
+    rng = np.random.default_rng(seed)
+
+    betas = rng.uniform(p.beta_low, p.beta_high, n_tickers)
+    market = p.market_drift + p.market_vol * rng.standard_normal(n_days)
+    idio = p.idio_vol * rng.standard_normal((n_days, n_tickers))
+    shocks = rng.standard_normal((n_days, n_tickers))
+
+    factor = np.empty_like(shocks)
+    factor[0] = shocks[0]
+    scale = np.sqrt(1.0 - p.persistence**2)
+    for t in range(1, n_days):
+        factor[t] = p.persistence * factor[t - 1] + scale * shocks[t]
+
+    edge = p.idio_vol * planted_ic / np.sqrt(1.0 - planted_ic**2)
+    # open_to_open[t] runs from the open of t to the open of t+1; x[t-1] lands in it.
+    open_to_open = market[:, None] * betas[None, :] + idio
+    open_to_open[1:] += edge * factor[:-1]
+
+    growth = np.vstack([np.ones((1, n_tickers)), 1.0 + open_to_open[:-1]])
+    opens = 100.0 * np.cumprod(growth, axis=0)
+    closes = opens * np.exp(p.reveal_scale * factor)
+
+    dates = pd.bdate_range(p.start, periods=n_days)
+    width = max(3, len(str(n_tickers - 1)))
+    tickers = [f"S{i:0{width}d}" for i in range(n_tickers)]
+    return MarketData(
+        opens=pd.DataFrame(opens, index=dates, columns=tickers),
+        closes=pd.DataFrame(closes, index=dates, columns=tickers),
+    )

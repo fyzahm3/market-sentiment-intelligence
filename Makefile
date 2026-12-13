@@ -1,5 +1,5 @@
 .PHONY: setup test lint fmt typecheck check demo leak-suite report-momentum report-momentum-6m \
-	ledger-record ledger-score ledger-verify site labelled-phrasebank eval-sentiment readme readme-check integrity
+	ledger-record ledger-score ledger-verify site labelled-phrasebank eval-sentiment readme readme-check integrity report-power
 
 setup:
 	uv sync --all-extras
@@ -32,6 +32,11 @@ report-momentum:
 # Pre-registered in docs/replications/sector_momentum.md (second momentum trial).
 report-momentum-6m:
 	uv run sigaudit audit --signal momentum_6m --universe universes/us_sector_etfs.txt --start 2000-01-01 --end 2026-10-31 --top-k 3 --permutations 500 --seed 0 --n-trials 2 --out reports
+
+# Minimum detectable edge on synthetic data (docs/SPEC.md, power study). Slow, so
+# not part of `make check`. Writes reports/power/power_study.{json,md}.
+report-power:
+	uv run sigaudit power-study --seed 0 --runs 30 --permutations 200 --sessions 6748 --sizes 9,30,100 --ics 0,0.005,0.01,0.02,0.03,0.05,0.075,0.1 --out reports/power
 
 # The same commands the daily Ledger workflow runs (.github/workflows/ledger.yml).
 # They need network access and write to records/.

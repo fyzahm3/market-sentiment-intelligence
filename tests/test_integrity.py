@@ -257,4 +257,4 @@ def test_command_fails_on_tampered_tree(tmp_path: Path) -> None:
 def test_command_passes_on_real_repo() -> None:
     result = runner.invoke(app, ["integrity", "--root", str(REPO_ROOT)])
     assert result.exit_code == 0, result.output
-    assert "All 5 checks passed" in result.output
+    assert "All 6 checks passed" in result.output

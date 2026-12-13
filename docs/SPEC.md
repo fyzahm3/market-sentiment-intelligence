@@ -44,12 +44,13 @@ src/signal_audit/
     examples.py        honest reference signals
     planted.py         deliberately leaky signals for the leak suite
   audit/
-    backtest.py        close-T decision, open-T+1 execution, costs
+    backtest.py        close-T decision, open-T+1 execution, costs, rank IC
     metrics.py         Sharpe, drawdown, PSR, deflated Sharpe
     baselines.py       buy-and-hold, permutation test
     leakage.py         truncation test
     report.py          AuditReport and verdict
     runner.py          audit_signal(), leak suite
+    power.py           power study: detection rate by planted edge and universe size
   ledger/
     ledger.py          append-only hash-chained ledger
     outcomes.py        realised outcomes, in their own hash chain
@@ -170,6 +171,40 @@ Thresholds live in one place (`audit/report.py`) and are printed on every report
   (signal, universe), the NYSE sessions recorded and missed since the first
   entry (`ledger/coverage.py`); this is informational and never changes the
   exit code.
+
+### 3.8 Power study (`make report-power`)
+How large an honest edge must be before the audit reports `EDGE_SURVIVES`, so
+a `NO_EDGE` verdict can be read as evidence of no edge or as a test too weak
+to see one.
+
+- Market (`data/synthetic.py`, `factor_market`): daily open-to-open return
+  `r[t,i] = beta_i·m[t] + e[t,i] + edge·x[t-1,i]` with a common market factor,
+  Gaussian idiosyncratic noise and a per-ticker AR(1) factor `x`. The close of
+  t reveals `x[t]` (`close = open·exp(reveal_scale·x)`). Defaults and the
+  reasons for them are in `FactorMarketParams`.
+- Signal (`signals/examples.py`, `OpenToCloseSignal`): `log(close/open)` of
+  session T. It reads only prices known at the close of T and passes the
+  truncation test; the position it drives earns `r[T+1]`, which carries the
+  edge, under the fixed execution convention.
+- Strength is the planted IC: `edge = idio_vol·IC/sqrt(1-IC²)`. Each cell also
+  reports the realised IC, the mean daily cross-sectional Spearman correlation
+  between the score at T and the open-to-open return from T+1 to T+2
+  (`audit/backtest.py`, `rank_ic`).
+- Study (`audit/power.py`, pure): for every universe size and planted IC, the
+  full `audit_signal` pipeline runs on `runs` seeded markets with the session
+  count of the real audits, top third of the universe held, the usual costs and
+  thresholds. Per cell: verdict counts, detection rate (`EDGE_SURVIVES`) with a
+  Wilson 95% interval, runs passing the permutation test alone, mean realised
+  IC and mean Sharpe per cost level. The minimum detectable edge is the
+  smallest planted IC in the grid detected in at least 80% of runs. Run seeds
+  derive from (seed, universe size, run), so all strengths share one market
+  path per run.
+- `sigaudit power-study` writes `reports/power/power_study.json` and the
+  markdown rendered from it. Every sentence in the markdown that depends on a
+  result is generated from the numbers. Not part of `make check` (slow).
+- `sigaudit integrity` re-renders the markdown, recomputes each run's verdict
+  from its stored statistics, and recomputes every count, rate, interval, mean
+  and the minimum detectable edge from the stored per-run results.
 
 ## 4. Milestone acceptance criteria
 
@@ -338,8 +373,10 @@ renders to, (2) each audit verdict and its reasons recompute from the numbers
 stored in that JSON with `decide_verdict`, (3) each `reports/sentiment/*.md`
 re-renders and its accuracy, per-class precision/recall/F1, macro-F1 and
 `n_docs` recompute from its confusion matrix, (4) the ledger and outcomes hash
-chains verify, and (5) each `docs/replications/*.md` design was first committed
-strictly before the reports it links. Check 5 needs full git history and fails
+chains verify, (5) each `docs/replications/*.md` design was first committed
+strictly before the reports it links, and (6) each `reports/power/*.md`
+re-renders from its JSON and the study's summaries recompute from its per-run
+results. Check 5 needs full git history and fails
 on a shallow clone, so CI checks out with `fetch-depth: 0`. CI also fails a
 pull request that touches `records/` (written only by the ledger workflow) or
 `legacy/` (frozen).

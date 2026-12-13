@@ -15,6 +15,7 @@ from pathlib import Path
 
 from pydantic import ValidationError
 
+from signal_audit.audit.power import PowerStudy
 from signal_audit.audit.report import AuditReport, decide_verdict
 from signal_audit.ledger import Ledger, LedgerError, OutcomeLog
 from signal_audit.sentiment.base import LABELS
@@ -193,6 +194,33 @@ def check_sentiment_evals(sentiment_dir: Path) -> CheckResult:
     return result
 
 
+def check_power_studies(power_dir: Path) -> CheckResult:
+    """Each power study re-renders, its runs' verdicts and its summaries recompute."""
+    result = CheckResult("power studies")
+    for json_path, md_path in _pairs(power_dir, result):
+        try:
+            study = PowerStudy.model_validate_json(json_path.read_text(encoding="utf-8"))
+        except ValidationError as error:
+            result.problems.append(f"{json_path.name}: not a valid power study ({error})")
+            continue
+        try:
+            recomputed = study.recomputed()
+        except (KeyError, ValueError) as error:
+            result.problems.append(f"{json_path.name}: cannot recompute ({error!r})")
+            continue
+        result.problems += [f"{json_path.name}: {p}" for p in study.run_verdict_problems()]
+        if recomputed != study:
+            result.problems.append(
+                f"{json_path.name}: stored counts, rates or means differ from what its "
+                "per-run results give"
+            )
+        try:
+            _same_text(md_path, study.to_markdown(), result)
+        except KeyError as error:
+            result.problems.append(f"{json_path.name}: cannot render, missing {error}")
+    return result
+
+
 def check_chains(records_dir: Path) -> CheckResult:
     """The ledger and outcomes hash chains verify."""
     result = CheckResult("ledger chains")
@@ -279,12 +307,13 @@ def check_preregistration(root: Path, git: GitRunner) -> CheckResult:
 
 
 def run_integrity(root: Path, git: GitRunner | None = None) -> list[CheckResult]:
-    """Run all five checks against the repository at ``root``."""
+    """Run all six checks against the repository at ``root``."""
     runner = git or git_runner(root)
     return [
         check_report_rendering(root / "reports"),
         check_report_verdicts(root / "reports"),
         check_sentiment_evals(root / "reports" / "sentiment"),
+        check_power_studies(root / "reports" / "power"),
         check_chains(root / "records"),
         check_preregistration(root, runner),
     ]
