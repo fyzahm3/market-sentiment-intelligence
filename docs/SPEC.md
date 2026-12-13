@@ -331,6 +331,19 @@ Implementation:
 | Config | pydantic-settings, `SIGAUDIT_` prefix |
 | CI | GitHub Actions |
 
+`sigaudit integrity` (`make integrity`, part of `make check` and CI) fails if a
+committed result could have been hand-edited or produced out of order. It
+checks that (1) each `reports/*.md` is byte for byte what its sibling JSON
+renders to, (2) each audit verdict and its reasons recompute from the numbers
+stored in that JSON with `decide_verdict`, (3) each `reports/sentiment/*.md`
+re-renders and its accuracy, per-class precision/recall/F1, macro-F1 and
+`n_docs` recompute from its confusion matrix, (4) the ledger and outcomes hash
+chains verify, and (5) each `docs/replications/*.md` design was first committed
+strictly before the reports it links. Check 5 needs full git history and fails
+on a shallow clone, so CI checks out with `fetch-depth: 0`. CI also fails a
+pull request that touches `records/` (written only by the ledger workflow) or
+`legacy/` (frozen).
+
 ## 6. Known limitations of the scaffold
 
 - One real-price report exists, for a price-only signal (momentum). No

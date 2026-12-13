@@ -29,6 +29,7 @@ make ledger-score     # append outcomes of finished predictions (network)
 make ledger-verify    # check the ledger and outcomes hash chains
 make readme           # regenerate the README results block from reports/*.json
 make readme-check     # fail if that block is stale (part of make check)
+make integrity    # fail if a committed result was hand-edited or made out of order
 make site             # build the static site into _site/ from reports/ and records/
 make labelled-phrasebank  # download Financial PhraseBank into gitignored data/labelled/
 make eval-sentiment   # FinBERT eval, then the Claude cost estimate (paid run needs --yes)
