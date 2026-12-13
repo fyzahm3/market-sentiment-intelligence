@@ -67,5 +67,5 @@ ignore_missing_imports = true
 
 # Optional sentiment backends (dependency group "sentiment"), imported lazily.
 [[tool.mypy.overrides]]
-module = ["transformers.*", "torch.*", "anthropic.*"]
+module = ["transformers.*", "torch.*", "anthropic.*", "huggingface_hub.*"]
 ignore_missing_imports = true
