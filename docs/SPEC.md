@@ -252,6 +252,45 @@ cached only in gitignored `data/cache/arctic_shift/`; only ticker-level daily ag
 (posts and distinct hashed authors per session and ticker) are written to
 `data/aggregates/arctic_shift/`, with no text, ids or author names.
 
+### From text sources to an audit (`sigaudit audit-text`)
+- `signals/text.py` (pure): `daily_text_scores(documents, dates, tickers, value_column,
+  carry_sessions=0, halflife=1, min_docs=1)` turns documents with a value into a score
+  frame. A document counts from its decision session (first session whose close is at or
+  after `knowledge_time`) onward; per (session, ticker) the score is the mean value, or with
+  `carry_sessions` > 0 a weighted mean over that many earlier sessions with weight
+  `0.5 ** (age / halflife)`. Only earlier rows feed later ones. `DocumentSentimentSignal`
+  (honest, in the leak suite) reads a precomputed `sentiment` column; the planted leak
+  `EventDateSentimentSignal` (`leak_event_date_sentiment`) puts each document on the New
+  York calendar date of its `event_time` instead, so an 8-K accepted at 17:00 counts that
+  day. The synthetic market's documents carry a `sentiment` drawn from its own generator.
+- `EdgarSentimentSignal` (`signals/sentiment.py`) is `SentimentSignal` with the model wrapped
+  in `sentiment/chunking.ChunkedModel`: `chunk_text` packs whole sentences into windows of
+  at most 300 words (a longer sentence is cut into word windows), each window is scored and
+  the document score is the mean; any failed window fails the document. Training-cutoff guard
+  and model-cutoff check are `SentimentSignal`'s. `sentiment/cache.DiskCachedModel` keeps
+  scores in `data/cache/sentiment_scores/<model id>.jsonl`, keyed by text SHA-256 and model
+  id; failures are not cached. `data/adapters/edgar.load_edgar_documents` reads the cached
+  index and texts, checks each text against its SHA-256 and lists filings without text.
+- `RedditAttentionSignal` (`signals/attention.py`): `log(1 + n_unique_authors)` minus its
+  mean over the previous `window` (20) sessions, NaN without a full known history.
+  `arctic_shift.merge_aggregates` keeps only sessions whose whole decision window lies inside
+  a file's fetch range (edge sessions are partial), fills uncovered tickers with zero, drops
+  identical overlaps and raises on conflicting counts for the same (session, ticker,
+  subreddit set); different subreddit sets are never combined. Each merged row is a record
+  known at its session's close.
+- Universe files may declare `# survivorship: point-in-time` or
+  `# survivorship: current-constituents` (`data/universe.py`); without it the universe is
+  `unknown`. For `current-constituents` and `unknown` the report card's checks not run say
+  that survivorship bias is not controlled; `point-in-time` is reported as declared, not
+  verified.
+- `sigaudit audit-text --source edgar|reddit --universe FILE --start --end [audit options]`
+  (`make report-edgar-sentiment`, `make report-reddit-attention`) builds the signal from local
+  data only and runs the normal audit. Missing cache, aggregates or model: prints `SKIPPED`
+  with the command to run first, exits 0.
+- Tested end to end on `synthetic_text_market` (documents with a tone in their text, some
+  published after the close or seen days late) with a fixture model: informative documents
+  give EDGE_SURVIVES, noise documents NO_EDGE. No text signal has been audited on real data.
+
 ### M3 — Forward ledger live (done for price-only signals; targets: `make ledger-record`, `make ledger-score`, `make ledger-verify`)
 - `sigaudit ledger record` and `sigaudit ledger score` commands.
 - Scheduled workflow (`.github/workflows/ledger.yml`) commits one entry per

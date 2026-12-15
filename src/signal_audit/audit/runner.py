@@ -14,15 +14,31 @@ from signal_audit.audit.leakage import truncation_test
 from signal_audit.audit.metrics import PerformanceSummary, deflated_sharpe_ratio, summarize
 from signal_audit.audit.report import AuditReport, LeakSummary, Thresholds, decide_verdict
 from signal_audit.data.market import MarketData
+from signal_audit.data.universe import Survivorship
 from signal_audit.signals.base import Signal, align_scores
 from signal_audit.signals.examples import honest_signals
 from signal_audit.signals.planted import planted_leaks
 
 MODEL_MEMORY_NOT_RUN = "Model memory: whether an LLM behind the signal saw this period in training."
-CHECKS_NOT_RUN = [
-    MODEL_MEMORY_NOT_RUN,
-    "Survivorship: whether the ticker universe was chosen with hindsight.",
-]
+SURVIVORSHIP_NOT_RUN = "Survivorship: whether the ticker universe was chosen with hindsight."
+CHECKS_NOT_RUN = [MODEL_MEMORY_NOT_RUN, SURVIVORSHIP_NOT_RUN]
+# What the report card says about survivorship when the universe file was read.
+SURVIVORSHIP_NOTES: dict[Survivorship, str] = {
+    Survivorship.UNKNOWN: (
+        "Survivorship bias not controlled: the universe file does not declare how its "
+        "tickers were chosen (no '# survivorship:' header), so it may hold only names "
+        "that survived to today."
+    ),
+    Survivorship.CURRENT_CONSTITUENTS: (
+        "Survivorship bias not controlled: the universe is declared as current "
+        "constituents, so tickers delisted or dropped during the period are missing "
+        "and results are biased upward."
+    ),
+    Survivorship.POINT_IN_TIME: (
+        "Survivorship: the universe file declares point-in-time membership. This is "
+        "taken on trust and not verified."
+    ),
+}
 ENGAGEMENT_VINTAGE_NOT_RUN = (
     "Engagement vintage: the leak check sees engagement changes only when they are "
     "stored as separate snapshots. Values recorded later but stamped with the posting "
@@ -30,13 +46,23 @@ ENGAGEMENT_VINTAGE_NOT_RUN = (
 )
 
 
-def checks_not_run(data: MarketData, *, model_cutoff_checked: bool = False) -> list[str]:
+def checks_not_run(
+    data: MarketData,
+    *,
+    model_cutoff_checked: bool = False,
+    survivorship: Survivorship | None = None,
+) -> list[str]:
     """Checks the report card cannot vouch for, given the data the audit ran on.
 
     With ``model_cutoff_checked`` the model-memory item is dropped, because the
-    report card carries the model-cutoff check instead.
+    report card carries the model-cutoff check instead. ``survivorship`` is the
+    universe file's declaration; when given, the generic survivorship item is
+    replaced by what that declaration means for the result.
     """
     items = [i for i in CHECKS_NOT_RUN if not (model_cutoff_checked and i == MODEL_MEMORY_NOT_RUN)]
+    if survivorship is not None:
+        note = SURVIVORSHIP_NOTES[survivorship]
+        items = [note if i == SURVIVORSHIP_NOT_RUN else i for i in items]
     if data.engagement is not None:
         items.append(ENGAGEMENT_VINTAGE_NOT_RUN)
     return items
@@ -54,6 +80,7 @@ def audit_signal(
     universe: str | None = None,
     data_source: str | None = None,
     data_checks: list[str] | None = None,
+    survivorship: Survivorship | None = None,
 ) -> AuditReport:
     """Audit ``signal`` on ``data``.
 
@@ -62,7 +89,9 @@ def audit_signal(
     deflated Sharpe ratio meaningful.
 
     ``universe``, ``data_source`` and ``data_checks`` describe the data and are
-    copied onto the report card unchanged.
+    copied onto the report card unchanged. ``survivorship`` is the universe
+    file's declaration (see ``data.universe``); it decides what the report card
+    says about survivorship bias.
     """
     thresholds = thresholds or Thresholds()
     leak = truncation_test(signal, data)
@@ -125,7 +154,9 @@ def audit_signal(
         thresholds=thresholds,
         verdict=verdict,
         reasons=reasons,
-        checks_not_run=checks_not_run(data, model_cutoff_checked=cutoff is not None),
+        checks_not_run=checks_not_run(
+            data, model_cutoff_checked=cutoff is not None, survivorship=survivorship
+        ),
         universe=universe,
         data_source=data_source,
         data_checks=list(data_checks or []),

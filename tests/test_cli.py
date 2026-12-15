@@ -518,3 +518,195 @@ def test_ledger_wait_for_close_does_not_wait_when_close_is_far(
     result = runner.invoke(app, ["ledger", "wait-for-close"])
     assert result.exit_code == 0, result.output
     assert slept == []
+
+
+# --- audit-text ------------------------------------------------------------------------------
+
+
+def _text_args(source: str, universe: Path, *extra: str) -> list[str]:
+    return [
+        "audit-text",
+        "--source",
+        source,
+        "--universe",
+        str(universe),
+        "--start",
+        "2023-12-01",
+        "--end",
+        "2024-07-01",
+        "--permutations",
+        "20",
+        *extra,
+    ]
+
+
+@pytest.fixture
+def data_dir(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    path = tmp_path / "cache"
+    monkeypatch.setenv("SIGAUDIT_DATA_DIR", str(path))
+    get_settings.cache_clear()
+    yield path  # type: ignore[misc]
+    get_settings.cache_clear()
+
+
+def _write_edgar_cache(data_dir: Path, prices: MarketData) -> None:
+    """One 8-K per ticker per session at 15:00 New York, with a tone the fixture reads."""
+    import hashlib
+
+    import numpy as np
+
+    from signal_audit.data.adapters.edgar import INDEX_COLUMNS
+    from signal_audit.sessions import NEW_YORK, decision_session
+
+    rng = np.random.default_rng(0)
+    rows = []
+    for day in prices.dates:
+        stamp = pd.Timestamp(
+            dt.datetime.combine(day.date(), dt.time(15, 0), tzinfo=NEW_YORK)
+        ).tz_convert("UTC")
+        for i, ticker in enumerate(prices.tickers):
+            cik = f"{i + 1:010d}"
+            accession = f"{cik}-{day:%Y%m%d}"
+            text = f"Item 8.01. synthetic filing {accession}: tone {rng.uniform(-1, 1):+.4f}"
+            path = data_dir / "edgar" / "filings" / cik / f"{accession}.txt"
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(text, encoding="utf-8")
+            rows.append(
+                {
+                    "ticker": ticker,
+                    "cik": cik,
+                    "accession": accession,
+                    "form": "8-K",
+                    "is_amendment": False,
+                    "items": "8.01",
+                    "filing_date": day.date().isoformat(),
+                    "event_time": stamp,
+                    "knowledge_time": stamp,
+                    "session": decision_session(stamp).isoformat(),
+                    "url": "https://example.invalid",
+                    "text_sha256": hashlib.sha256(text.encode("utf-8")).hexdigest(),
+                    "n_chars": len(text),
+                }
+            )
+    pd.DataFrame(rows, columns=INDEX_COLUMNS).to_parquet(data_dir / "edgar" / "index.parquet")
+
+
+def test_audit_text_skips_without_cached_data(
+    tmp_path: Path, universe_file: Path, data_dir: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    loader = FakeLoader(_prices_only())
+    monkeypatch.setattr(cli, "load_prices_cached", loader)
+    edgar = runner.invoke(app, _text_args("edgar", universe_file))
+    assert edgar.exit_code == 0, edgar.output
+    flat = " ".join(edgar.output.split())  # Rich wraps long paths
+    assert "SKIPPED" in flat and "make edgar-8k" in flat
+    reddit = runner.invoke(
+        app, _text_args("reddit", universe_file, "--aggregates", str(tmp_path / "none"))
+    )
+    assert reddit.exit_code == 0, reddit.output
+    flat = " ".join(reddit.output.split())
+    assert "SKIPPED" in flat and "make arctic-reddit" in flat
+    assert loader.calls == []
+    assert runner.invoke(app, _text_args("news", universe_file)).exit_code == 2
+
+
+def test_audit_text_skips_an_unavailable_model(
+    universe_file: Path, data_dir: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from signal_audit.sentiment.base import ModelUnavailable
+
+    prices = session_prices(dt.date(2024, 6, 28), n_days=150)
+    _write_edgar_cache(data_dir, prices)
+
+    def unavailable() -> object:
+        raise ModelUnavailable("transformers/torch not installed")
+
+    monkeypatch.setitem(cli.TEXT_MODELS, "finbert", unavailable)
+    monkeypatch.setattr(cli, "load_prices_cached", FakeLoader(prices))
+    result = runner.invoke(app, _text_args("edgar", universe_file))
+    assert result.exit_code == 0, result.output
+    assert "SKIPPED finbert: transformers/torch not installed" in result.output
+
+
+def test_audit_text_edgar_writes_a_report_and_caches_scores(
+    tmp_path: Path, universe_file: Path, data_dir: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from tests.test_text import ToneFixtureModel
+
+    prices = session_prices(dt.date(2024, 6, 28), n_days=150)
+    _write_edgar_cache(data_dir, prices)
+    models: list[ToneFixtureModel] = []
+
+    def factory() -> ToneFixtureModel:
+        models.append(ToneFixtureModel())
+        return models[-1]
+
+    monkeypatch.setitem(cli.TEXT_MODELS, "finbert", factory)
+    monkeypatch.setattr(cli, "load_prices_cached", FakeLoader(prices))
+    out = tmp_path / "reports"
+    result = runner.invoke(app, _text_args("edgar", universe_file, "--out", str(out)))
+    assert result.exit_code == 0, result.output
+    report = json.loads((out / "edgar_sentiment_tone_fixture_test_universe.json").read_text())
+    assert report["leak"]["passed"]
+    assert any(c.startswith("Filings scored: 1200; failed: 0") for c in report["data_checks"])
+    assert any("Survivorship bias not controlled" in c for c in report["checks_not_run"])
+    assert "scored by test-fixture/tone" in report["data_source"]
+    assert models[0].calls >= 1
+    assert (data_dir / "sentiment_scores" / "test-fixture_tone.jsonl").exists()
+
+    again = runner.invoke(app, _text_args("edgar", universe_file))
+    assert again.exit_code == 0, again.output
+    assert models[1].calls == 0  # every filing came from the score cache
+
+
+def test_audit_text_reddit_runs_on_aggregates(
+    tmp_path: Path, universe_file: Path, data_dir: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import numpy as np
+
+    prices = session_prices(dt.date(2024, 6, 28), n_days=150)
+    rng = np.random.default_rng(1)
+    sessions = prices.dates
+    frame = pd.DataFrame(
+        {
+            "session": np.repeat(sessions, len(prices.tickers)),
+            "ticker": np.tile(prices.tickers, len(sessions)),
+            "n_posts": rng.poisson(4, len(sessions) * len(prices.tickers)),
+        }
+    )
+    frame["n_unique_authors"] = frame["n_posts"]
+    aggregates = tmp_path / "aggregates"
+    aggregates.mkdir()
+    name = f"{sessions[0]:%Y%m%d}_{sessions[-1] + pd.Timedelta(days=1):%Y%m%d}_stocks.parquet"
+    frame.to_parquet(aggregates / name, index=False)
+    monkeypatch.setattr(cli, "load_prices_cached", FakeLoader(prices))
+    out = tmp_path / "reports"
+    result = runner.invoke(
+        app,
+        _text_args("reddit", universe_file, "--aggregates", str(aggregates), "--out", str(out)),
+    )
+    assert result.exit_code == 0, result.output
+    report = json.loads((out / "reddit_attention_test_universe.json").read_text())
+    assert report["leak"]["passed"]
+    assert any("Complete sessions covered" in c for c in report["data_checks"])
+
+    conflicting = frame.assign(n_unique_authors=frame["n_unique_authors"] + 1)
+    other = f"{sessions[0]:%Y%m%d}_{sessions[-1]:%Y%m%d}_stocks.parquet"
+    conflicting.to_parquet(aggregates / other, index=False)
+    clash = runner.invoke(app, _text_args("reddit", universe_file, "--aggregates", str(aggregates)))
+    assert clash.exit_code == 1
+    assert "conflicting counts" in clash.output
+
+
+def test_audit_text_fails_when_the_edgar_cache_lost_its_texts(
+    tmp_path: Path, universe_file: Path, data_dir: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import shutil
+
+    prices = session_prices(dt.date(2024, 6, 28), n_days=150)
+    _write_edgar_cache(data_dir, prices)
+    shutil.rmtree(data_dir / "edgar" / "filings")
+    monkeypatch.setattr(cli, "load_prices_cached", FakeLoader(prices))
+    result = runner.invoke(app, _text_args("edgar", universe_file))
+    assert result.exit_code == 1, result.output
+    assert "cached" in result.output and "incomplete" in " ".join(result.output.split())

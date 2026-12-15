@@ -10,6 +10,8 @@ reads or stores a key. Every call costs money, so callers should print
 from __future__ import annotations
 
 import datetime as dt
+import hashlib
+import json
 from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import Any, Literal
@@ -131,6 +133,14 @@ def result_from_response(response: Any) -> PredictionResult:
     return Prediction(label=parsed.label, score=sign * confidence)
 
 
+# Fingerprint of everything besides the model id that shapes Claude's output.
+# A disk cache of scores is keyed by it, so changing the prompt or schema can
+# never return scores made with the old ones.
+PROMPT_FINGERPRINT = hashlib.sha256(
+    json.dumps([SYSTEM_PROMPT, OUTPUT_CONFIG], sort_keys=True, default=str).encode()
+).hexdigest()[:12]
+
+
 class ClaudeModel:
     """Claude classifier with structured outputs, one request per document.
 
@@ -162,6 +172,10 @@ class ClaudeModel:
     @property
     def model_id(self) -> str:
         return self._model_id
+
+    @property
+    def cache_tag(self) -> str:
+        return PROMPT_FINGERPRINT
 
     @property
     def training_cutoff(self) -> dt.date | None:

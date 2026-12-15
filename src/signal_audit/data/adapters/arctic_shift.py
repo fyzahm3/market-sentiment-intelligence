@@ -31,6 +31,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import re
 import secrets
 import time
 from collections.abc import Callable, Iterable, Mapping, Sequence
@@ -39,10 +40,12 @@ from pathlib import Path
 from typing import Any
 
 import httpx
+import numpy as np
 import pandas as pd
 
 from signal_audit.data.adapters.reddit import posts_to_frame
-from signal_audit.sessions import decision_session
+from signal_audit.data.pit import PointInTimeStore
+from signal_audit.sessions import decision_session, session_closes_utc, sessions_between
 
 BASE_URL = "https://arctic-shift.photon-reddit.com"
 USER_AGENT = "signal-audit-lab/0.1 (research; non-commercial)"
@@ -225,22 +228,28 @@ class ArcticShiftClient:
     ) -> list[dict[str, Any]]:
         """All rows of ``kind`` (``posts`` or ``comments``) created in [start, end), epoch seconds.
 
-        Pages with ``sort=asc`` and moves ``after`` to one second before the last
-        ``created_utc`` so rows tied at the boundary are re-read, then dedupes by
-        id. A timed-out page splits the remaining window in half. A sub-minute
-        window that still fails, or a spent budget, ends the fetch early and is
-        recorded in ``stats`` (never silently dropped).
+        The API's ``after`` is exclusive (checked live 2026-12-15: ``after=X``
+        omits a post created at X), so a window [lo, hi) is requested with
+        ``after=lo - 1``, and rows are also filtered to [lo, hi) here in case
+        ``before`` is inclusive. Pages with ``sort=asc``; after a full page the
+        next request starts one second before its newest row, so rows tied at
+        that second are re-read, then dedupes by id. A full page that sits
+        entirely in one second cannot be paged past: the rest of that second is
+        skipped and counted in ``stats.tie_overflows``. A timed-out page splits
+        the remaining window in half. A sub-minute window that still fails, or a
+        spent budget, ends the fetch early and is recorded in ``stats`` (never
+        silently dropped).
         """
         endpoint = f"/api/{kind}/search"
         seen: dict[str, dict[str, Any]] = {}
         pending = [(start, end)]
         while pending:
             lo, hi = pending.pop(0)
-            cursor = lo
-            while cursor < hi:
+            after = lo - 1  # exclusive lower bound: rows with created_utc > after
+            while after + 1 < hi:
                 params = {
                     "subreddit": subreddit,
-                    "after": cursor,
+                    "after": after,
                     "before": hi,
                     "limit": PAGE_LIMIT,
                     "sort": "asc",
@@ -249,28 +258,31 @@ class ArcticShiftClient:
                 try:
                     rows = self.get_rows(endpoint, params)
                 except BudgetExhausted:
-                    self.stats.failed_windows.append((subreddit, cursor, hi))
+                    self.stats.failed_windows.append((subreddit, after + 1, hi))
                     return list(seen.values())
                 except ArcticShiftError as exc:
-                    if isinstance(exc, QueryTimeout) and hi - cursor > MIN_WINDOW_SECONDS:
-                        mid = cursor + (hi - cursor) // 2
+                    first = after + 1
+                    if isinstance(exc, QueryTimeout) and hi - first > MIN_WINDOW_SECONDS:
+                        mid = first + (hi - first) // 2
                         self.stats.timeouts_narrowed += 1
-                        pending[:0] = [(cursor, mid), (mid, hi)]
+                        pending[:0] = [(first, mid), (mid, hi)]
                         break
-                    self.stats.failed_windows.append((subreddit, cursor, hi))
+                    self.stats.failed_windows.append((subreddit, first, hi))
                     break
-                fresh = [r for r in rows if str(r["id"]) not in seen]
+                in_window = [r for r in rows if lo <= int(r["created_utc"]) < hi]
+                fresh = [r for r in in_window if str(r["id"]) not in seen]
                 for row in fresh:
                     seen[str(row["id"])] = row
                 if len(rows) < PAGE_LIMIT:
                     break
-                last = max(int(r["created_utc"]) for r in rows)
-                if not fresh or last - 1 <= cursor:
-                    # A full page stuck in one second: step past it and say so.
+                times = [int(r["created_utc"]) for r in rows]
+                last, oldest = max(times), min(times)
+                if not fresh or oldest == last:
+                    # A full page in one second: step past that second and say so.
                     self.stats.tie_overflows += 1
-                    cursor = last + 1
+                    after = last
                 else:
-                    cursor = last - 1
+                    after = last - 1  # oldest > after, so this always advances
         return list(seen.values())
 
 
@@ -391,8 +403,174 @@ def aggregate_mentions(
 
 
 # --------------------------------------------------------------------------
+# Reading aggregates back: coverage and merging (pure)
+# --------------------------------------------------------------------------
+
+_AGGREGATE_NAME = re.compile(r"^(\d{8})_(\d{8})_([a-z0-9_-]+)\.parquet$")
+
+
+@dataclass(frozen=True)
+class AggregateFile:
+    """One aggregate parquet: its fetch range [start, end) UTC and subreddit set."""
+
+    name: str
+    start: pd.Timestamp
+    end: pd.Timestamp
+    subreddits: str  # sorted, lower-case, '-'-joined, as in the file name
+    frame: pd.DataFrame
+
+
+def parse_aggregate_name(name: str) -> tuple[pd.Timestamp, pd.Timestamp, str]:
+    """(start, end, subreddit set) from a name written by ``fetch_aggregates``."""
+    match = _AGGREGATE_NAME.fullmatch(name)
+    if match is None:
+        raise ValueError(f"not an aggregate file name: {name!r}")
+    start = pd.Timestamp(match.group(1), tz="UTC")
+    end = pd.Timestamp(match.group(2), tz="UTC")
+    if end <= start:
+        raise ValueError(f"{name}: end is not after start")
+    return start, end, match.group(3)
+
+
+def covered_sessions(start: pd.Timestamp, end: pd.Timestamp) -> pd.DatetimeIndex:
+    """Sessions whose whole decision window lies inside a fetch of [start, end).
+
+    A post counts toward session S when it was created after the previous
+    session's close and at or before S's close. S is covered only if that whole
+    window was fetched: ``start <= previous close`` and ``S's close < end``.
+    The sessions at the edges of a fetch are partial and are left out, so
+    their counts are never mistaken for complete ones.
+    """
+    candidates = sessions_between(
+        (start - pd.Timedelta(days=10)).date(), (end + pd.Timedelta(days=1)).date()
+    )
+    closes = session_closes_utc(candidates)
+    previous = closes[:-1]
+    current = closes[1:]
+    keep = np.asarray((previous >= start) & (current < end), dtype=bool)
+    return candidates[1:][keep]
+
+
+@dataclass(frozen=True)
+class MergedAggregates:
+    """Complete per-session counts for one subreddit set.
+
+    ``frame`` has a row for every covered session and ticker (zeros where no
+    post mentioned it). ``sessions`` lists the covered sessions.
+    """
+
+    subreddits: str
+    frame: pd.DataFrame
+    sessions: pd.DatetimeIndex
+    files: list[str]
+
+
+def merge_aggregates(
+    files: Sequence[AggregateFile], tickers: Sequence[str], subreddits: str | None = None
+) -> MergedAggregates:
+    """Combine aggregate files for one subreddit set into complete daily counts.
+
+    Each file contributes only its covered sessions (``covered_sessions``),
+    expanded to every ticker with zero counts where nothing was posted. Files
+    whose ranges overlap must agree on every shared (session, ticker); if they
+    do not, this raises ``ValueError`` naming both files rather than picking one.
+    Counts for different subreddit sets cannot be combined (distinct authors
+    would be double-counted), so with more than one set ``subreddits`` must
+    name the one to use.
+    """
+    sets = sorted({f.subreddits for f in files})
+    if not sets:
+        raise ValueError("no aggregate files")
+    if subreddits is None:
+        if len(sets) > 1:
+            raise ValueError(f"aggregates for several subreddit sets {sets}; choose one")
+        chosen = sets[0]
+    else:
+        chosen = "-".join(sorted(s.strip().lower() for s in subreddits.split(",") if s.strip()))
+        if chosen not in sets:
+            raise ValueError(f"no aggregates for subreddit set {chosen!r}; found {sets}")
+    wanted = [t.upper() for t in tickers]
+    parts: list[pd.DataFrame] = []
+    used: list[str] = []
+    for f in sorted((f for f in files if f.subreddits == chosen), key=lambda f: f.name):
+        sessions = covered_sessions(f.start, f.end)
+        if len(sessions) == 0:
+            continue
+        missing = [c for c in AGGREGATE_COLUMNS if c not in f.frame.columns]
+        if missing:
+            raise ValueError(f"{f.name}: missing columns {missing}")
+        rows = f.frame.assign(session=pd.to_datetime(f.frame["session"]).dt.as_unit("ns"))
+        grid = pd.MultiIndex.from_product(
+            [sessions.as_unit("ns"), wanted], names=["session", "ticker"]
+        )
+        counts = (
+            rows.set_index(["session", "ticker"])[["n_posts", "n_unique_authors"]]
+            .reindex(grid)
+            .fillna(0)
+            .astype("int64")
+            .reset_index()
+        )
+        parts.append(counts.assign(file=f.name))
+        used.append(f.name)
+    if not parts:
+        empty = pd.DataFrame(
+            {
+                "session": pd.Series(dtype="datetime64[ns]"),
+                "ticker": pd.Series(dtype="object"),
+                "n_posts": pd.Series(dtype="int64"),
+                "n_unique_authors": pd.Series(dtype="int64"),
+            }
+        )
+        return MergedAggregates(chosen, empty, pd.DatetimeIndex([]), used)
+    combined = pd.concat(parts, ignore_index=True)
+    distinct = combined.drop_duplicates(["session", "ticker", "n_posts", "n_unique_authors"])
+    clash = distinct[distinct.duplicated(["session", "ticker"], keep=False)]
+    if not clash.empty:
+        first = clash.sort_values(["session", "ticker", "file"]).iloc[0]
+        names = sorted(
+            clash[(clash["session"] == first["session"]) & (clash["ticker"] == first["ticker"])][
+                "file"
+            ]
+        )
+        raise ValueError(
+            f"conflicting counts for {first['session']:%Y-%m-%d} {first['ticker']} "
+            f"in r/{chosen}: {', '.join(names)} ({len(clash)} conflicting rows in all)"
+        )
+    frame = distinct.drop(columns="file").sort_values(["session", "ticker"]).reset_index(drop=True)
+    return MergedAggregates(
+        chosen, frame, pd.DatetimeIndex(sorted(frame["session"].unique())), used
+    )
+
+
+def attention_store(merged: MergedAggregates) -> PointInTimeStore:
+    """Merged counts as point-in-time records, known at each session's close."""
+    sessions = pd.DatetimeIndex(merged.frame["session"])
+    known = session_closes_utc(sessions) if len(sessions) else pd.DatetimeIndex([], tz="UTC")
+    return PointInTimeStore(
+        merged.frame.assign(
+            event_time=pd.DatetimeIndex(known).as_unit("ns"),
+            knowledge_time=pd.DatetimeIndex(known).as_unit("ns"),
+        )
+    )
+
+
+# --------------------------------------------------------------------------
 # Orchestration (I/O)
 # --------------------------------------------------------------------------
+
+
+def read_aggregate_files(directory: Path) -> list[AggregateFile]:
+    """Every aggregate parquet in ``directory`` written by ``fetch_aggregates``.
+
+    Files whose names do not follow that pattern raise ``ValueError``.
+    """
+    if not directory.is_dir():
+        return []
+    files = []
+    for path in sorted(directory.glob("*.parquet")):
+        start, end, subreddits = parse_aggregate_name(path.name)
+        files.append(AggregateFile(path.name, start, end, subreddits, pd.read_parquet(path)))
+    return files
 
 
 @dataclass(frozen=True)
@@ -402,7 +580,9 @@ class FetchResult:
     posts_with_ticker: int
     sessions: int
     aggregates: pd.DataFrame
-    path: Path
+    # None when the fetch was incomplete: no aggregate file is written then,
+    # because merge_aggregates would read the missing posts as zero mentions.
+    path: Path | None
 
 
 def fetch_aggregates(
@@ -452,11 +632,15 @@ def fetch_aggregates(
     )
     aggregates = aggregate_mentions(tagged, tagged_comments)
     name = f"{start:%Y%m%d}_{end:%Y%m%d}_{'-'.join(sorted(s.lower() for s in subreddits))}.parquet"
-    path = out_dir / name
-    out_dir.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_suffix(".tmp")
-    aggregates.to_parquet(tmp, index=False)
-    os.replace(tmp, path)
+    path: Path | None = out_dir / name
+    if api.stats.failed_windows or api.stats.budget_exhausted:
+        path = None
+    else:
+        assert path is not None
+        out_dir.mkdir(parents=True, exist_ok=True)
+        tmp = path.with_suffix(".tmp")
+        aggregates.to_parquet(tmp, index=False)
+        os.replace(tmp, path)
     return FetchResult(
         stats=api.stats,
         posts=len(unique),

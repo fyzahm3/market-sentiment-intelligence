@@ -32,6 +32,15 @@ open-to-open return after that session has completed yet.
 Engagement is drawn from its own generator, ``default_rng([seed, 1])``, so
 turning it on or off leaves prices and documents unchanged.
 
+Each document also has a ``sentiment`` in (-1, 1): ``tanh(latent + e)`` with
+``e ~ N(0, 1)`` for its ticker and session, drawn from ``default_rng([seed, 2])``
+so adding it changed no other draw. A document known by the close of its own
+session is therefore mildly informative.
+
+``synthetic_text_market`` builds a separate market for end-to-end tests of
+text signals: documents with text whose tone predicts the next session's
+return, some published after the close (see its docstring).
+
 ``factor_market`` builds a different, price-only market for the power study:
 the close of each session reveals a factor that predicts the return a position
 decided at that close earns. See ``FactorMarketParams``.
@@ -47,7 +56,7 @@ from pydantic import BaseModel
 
 from signal_audit.data.market import MarketData
 from signal_audit.data.pit import PointInTimeStore
-from signal_audit.sessions import assign_sessions, session_opens_utc
+from signal_audit.sessions import assign_sessions, session_closes_utc, session_opens_utc
 
 DEFAULT_TICKERS = ("AAA", "BBB", "CCC", "DDD", "EEE", "FFF", "GGG", "HHH")
 SNAPSHOT_AGES = tuple(pd.Timedelta(hours=h) for h in (1, 6, 36, 7 * 24))
@@ -96,7 +105,15 @@ def synthetic_market(
     opens = 100.0 * np.cumprod(growth, axis=0)
     closes = opens * (1.0 + rng.normal(0.0, noise * 0.6, (n_days, n_tickers)))
 
-    documents = _synthetic_documents(rng, dates, tickers, latent, docs_per_day, late_fraction)
+    documents = _synthetic_documents(
+        rng,
+        dates,
+        tickers,
+        latent,
+        docs_per_day,
+        late_fraction,
+        tone_rng=np.random.default_rng([seed, 2]),
+    )
     snapshots = None
     if engagement:
         snapshots = _synthetic_engagement(
@@ -122,6 +139,7 @@ def _synthetic_documents(
     latent: np.ndarray,
     docs_per_day: float,
     late_fraction: float,
+    tone_rng: np.random.Generator,
 ) -> PointInTimeStore:
     counts = rng.poisson(docs_per_day * np.exp(0.5 * latent))
     day_idx, ticker_idx = np.nonzero(counts)
@@ -148,9 +166,93 @@ def _synthetic_documents(
             "event_time": event_time,
             "knowledge_time": knowledge_time,
             "post_id": [f"syn{i:07d}" for i in range(n_docs)],
+            "sentiment": np.tanh(latent[day_idx, ticker_idx] + tone_rng.standard_normal(n_docs)),
         }
     )
     return PointInTimeStore(frame)
+
+
+def synthetic_text_market(
+    n_days: int = 500,
+    tickers: tuple[str, ...] = DEFAULT_TICKERS,
+    seed: int = 3,
+    start: str = "2021-01-04",
+    beta: float = 0.008,
+    noise: float = 0.01,
+    informative: bool = True,
+    docs_per_day: float = 2.0,
+    after_close_fraction: float = 0.3,
+    late_fraction: float = 0.1,
+) -> MarketData:
+    """A market whose documents carry text with a tone, for end-to-end tests.
+
+    Each session ``t`` and ticker has news ``n[t] ~ N(0, 1)``, independent
+    across days and tickers. The open-to-open return a position decided at
+    the close of ``t`` earns (``open_to_open[t + 1]``) includes ``beta * n[t]``.
+
+    Documents per ticker and session are Poisson(``docs_per_day``). A share
+    ``after_close_fraction`` is published 10 minutes to 4 hours after that
+    session's close, the rest during the session (up to 6 hours after the open).
+    A share ``late_fraction`` of all documents becomes known 1 to 3 days after
+    publication; the rest are known when published. Each document's text is
+    ``"synthetic filing <id>: tone <x>"`` with ``x = tanh(n[t] + 0.5 * e)``
+    when ``informative``, or ``tanh(z)`` with ``z`` independent of ``n`` when
+    not. Prices, times and the noise draws are the same either way.
+
+    So an honest signal that reads the tone of documents known by each close
+    trades the in-session ones on time and earns ``beta * n[t]``. After-close
+    and late documents reach it only after their effect has passed.
+
+    ``documents`` has ``ticker``, ``event_time``, ``knowledge_time``, ``text``
+    and ``doc_id``. This data says nothing about real markets.
+    """
+    rng = np.random.default_rng(seed)
+    dates = pd.bdate_range(start, periods=n_days)
+    n_tickers = len(tickers)
+
+    news = rng.standard_normal((n_days, n_tickers))
+    open_to_open = rng.normal(0.0, noise, (n_days, n_tickers))
+    open_to_open[1:] += beta * news[:-1]
+    growth = np.vstack([np.ones((1, n_tickers)), 1.0 + open_to_open[:-1]])
+    opens = 100.0 * np.cumprod(growth, axis=0)
+    closes = opens * (1.0 + rng.normal(0.0, noise * 0.6, (n_days, n_tickers)))
+
+    counts = rng.poisson(docs_per_day, (n_days, n_tickers))
+    day_idx, ticker_idx = np.nonzero(counts)
+    repeats = counts[day_idx, ticker_idx]
+    day_idx = np.repeat(day_idx, repeats)
+    ticker_idx = np.repeat(ticker_idx, repeats)
+    n_docs = len(day_idx)
+
+    after = rng.random(n_docs) < after_close_fraction
+    in_session = session_opens_utc(dates)[day_idx] + pd.to_timedelta(
+        rng.uniform(0, 6 * 3600, n_docs), unit="s"
+    )
+    after_close = session_closes_utc(dates)[day_idx] + pd.to_timedelta(
+        rng.uniform(600, 4 * 3600, n_docs), unit="s"
+    )
+    event_time = pd.DatetimeIndex(np.where(after, after_close, in_session))
+    late = rng.random(n_docs) < late_fraction
+    delay = pd.to_timedelta(np.where(late, rng.uniform(86400, 3 * 86400, n_docs), 0.0), unit="s")
+    knowledge_time = event_time + delay
+
+    informed = np.tanh(news[day_idx, ticker_idx] + 0.5 * rng.standard_normal(n_docs))
+    uninformed = np.tanh(rng.standard_normal(n_docs))
+    tone = informed if informative else uninformed
+    frame = pd.DataFrame(
+        {
+            "ticker": np.asarray(tickers, dtype=object)[ticker_idx],
+            "event_time": pd.to_datetime(event_time, utc=True),
+            "knowledge_time": pd.to_datetime(knowledge_time, utc=True),
+            "text": [f"synthetic filing {i}: tone {x:+.4f}" for i, x in enumerate(tone)],
+            "doc_id": [f"doc{i:07d}" for i in range(n_docs)],
+        }
+    )
+    return MarketData(
+        opens=pd.DataFrame(opens, index=dates, columns=list(tickers)),
+        closes=pd.DataFrame(closes, index=dates, columns=list(tickers)),
+        documents=PointInTimeStore(frame),
+    )
 
 
 def _synthetic_engagement(

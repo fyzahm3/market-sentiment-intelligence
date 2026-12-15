@@ -36,6 +36,8 @@ make integrity    # fail if a committed result was hand-edited or made out of or
 make site             # build the static site into _site/ from reports/ and records/
 make labelled-phrasebank  # download Financial PhraseBank into gitignored data/labelled/
 make eval-sentiment   # FinBERT eval, then the Claude cost estimate (paid run needs --yes)
+make report-edgar-sentiment   # audit 8-K FinBERT sentiment from the local EDGAR cache (prices: network)
+make report-reddit-attention  # audit Reddit abnormal attention from local Arctic Shift aggregates
 ```
 
 Run a single test: `uv run pytest tests/test_leakage.py -k truncation`.
