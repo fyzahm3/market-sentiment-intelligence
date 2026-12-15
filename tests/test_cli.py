@@ -598,12 +598,14 @@ def test_audit_text_skips_without_cached_data(
     monkeypatch.setattr(cli, "load_prices_cached", loader)
     edgar = runner.invoke(app, _text_args("edgar", universe_file))
     assert edgar.exit_code == 0, edgar.output
-    assert "SKIPPED" in edgar.output and "make edgar-8k" in edgar.output
+    flat = " ".join(edgar.output.split())  # Rich wraps long paths
+    assert "SKIPPED" in flat and "make edgar-8k" in flat
     reddit = runner.invoke(
         app, _text_args("reddit", universe_file, "--aggregates", str(tmp_path / "none"))
     )
     assert reddit.exit_code == 0, reddit.output
-    assert "SKIPPED" in reddit.output and "make arctic-reddit" in reddit.output
+    flat = " ".join(reddit.output.split())
+    assert "SKIPPED" in flat and "make arctic-reddit" in flat
     assert loader.calls == []
     assert runner.invoke(app, _text_args("news", universe_file)).exit_code == 2
 
