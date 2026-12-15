@@ -5,6 +5,7 @@ import datetime as dt
 import pandas as pd
 import pytest
 
+from signal_audit import sessions
 from signal_audit.sessions import (
     CALENDAR_END,
     CALENDAR_START,
@@ -232,3 +233,39 @@ class TestDecisionSession:
         assert decision_session(pd.Timestamp("2024-01-09 21:00", tz="UTC")) == dt.date(2024, 1, 9)
         with pytest.raises(ValueError):
             decision_session(pd.Timestamp("2024-01-09 12:00"))
+
+
+# --- seconds_until_recordable ----------------------------------------------------------
+
+
+def _utc(text: str) -> dt.datetime:
+    return pd.Timestamp(text).to_pydatetime()
+
+
+@pytest.mark.parametrize(
+    ("now", "expected_minutes"),
+    [
+        # Tue 2026-12-15, EST: close 21:00 UTC, ready 21:45 UTC.
+        ("2026-12-15T17:00:00Z", 285),  # within 330 minutes: wait
+        ("2026-12-15T15:00:00Z", 0),  # 405 minutes away: too far, no wait
+        ("2026-12-15T21:44:00Z", 1),
+        ("2026-12-15T21:45:00Z", 0),  # ready now
+        ("2026-12-15T23:00:00Z", 0),  # after: record immediately
+        ("2026-12-19T17:00:00Z", 0),  # Saturday: not a session
+        ("2026-12-25T17:00:00Z", 0),  # Christmas: not a session
+        # Fri 2026-11-27, the day after Thanksgiving: early close.
+        ("2026-11-27T17:00:00Z", 105),  # early close 18:00 UTC (13:00 ET), ready 18:45
+    ],
+)
+def test_seconds_until_recordable(now: str, expected_minutes: int) -> None:
+    wait = sessions.seconds_until_recordable(
+        _utc(now), after_close=dt.timedelta(minutes=45), max_wait=dt.timedelta(minutes=330)
+    )
+    assert round(wait / 60) == expected_minutes
+
+
+def test_seconds_until_recordable_needs_tz() -> None:
+    with pytest.raises(ValueError):
+        sessions.seconds_until_recordable(
+            dt.datetime(2026, 12, 15, 17), after_close=dt.timedelta(), max_wait=dt.timedelta()
+        )
