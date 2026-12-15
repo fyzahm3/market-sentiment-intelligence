@@ -4,7 +4,13 @@ from pathlib import Path
 
 import pytest
 
-from signal_audit.data.universe import load_universe, parse_universe
+from signal_audit.data.universe import (
+    Survivorship,
+    load_universe,
+    load_universe_file,
+    parse_survivorship,
+    parse_universe,
+)
 
 REPO = Path(__file__).resolve().parents[1]
 
@@ -39,3 +45,35 @@ def test_load_universe_names_the_file(tmp_path: Path) -> None:
 def test_sector_etf_universe_file() -> None:
     tickers = load_universe(REPO / "universes" / "us_sector_etfs.txt")
     assert tickers == ["XLB", "XLE", "XLF", "XLI", "XLK", "XLP", "XLU", "XLV", "XLY"]
+
+
+@pytest.mark.parametrize(
+    ("header", "expected"),
+    [
+        ("# survivorship: point-in-time\n", Survivorship.POINT_IN_TIME),
+        ("#Survivorship:current-constituents\n", Survivorship.CURRENT_CONSTITUENTS),
+        ("# just a note about survivorship\n", Survivorship.UNKNOWN),
+        ("", Survivorship.UNKNOWN),
+    ],
+)
+def test_survivorship_header(header: str, expected: Survivorship) -> None:
+    text = header + "XLK\nXLF\n"
+    assert parse_survivorship(text) is expected
+    assert parse_universe(text) == ["XLK", "XLF"]  # the header is still a comment
+
+
+def test_survivorship_header_rejects_unknown_or_conflicting_values() -> None:
+    with pytest.raises(ValueError, match="unknown survivorship 'hindsight'"):
+        parse_survivorship("# survivorship: hindsight\nXLK\n")
+    with pytest.raises(ValueError, match="conflicting"):
+        parse_survivorship("# survivorship: point-in-time\n# survivorship: current-constituents\n")
+
+
+def test_load_universe_file_reads_the_declaration(tmp_path: Path) -> None:
+    path = tmp_path / "u.txt"
+    path.write_text("# survivorship: current-constituents\nAAPL\nMSFT\n", encoding="utf-8")
+    loaded = load_universe_file(path)
+    assert loaded.tickers == ["AAPL", "MSFT"]
+    assert loaded.survivorship is Survivorship.CURRENT_CONSTITUENTS
+    sector = load_universe_file(REPO / "universes" / "us_sector_etfs.txt")
+    assert sector.survivorship is Survivorship.UNKNOWN

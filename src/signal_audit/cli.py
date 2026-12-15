@@ -34,15 +34,21 @@ from signal_audit.audit.runner import (
     summarize_leak_suite,
 )
 from signal_audit.config import get_settings
-from signal_audit.data.adapters.arctic_shift import fetch_aggregates
-from signal_audit.data.adapters.edgar import EdgarClient, fetch_8k_filings
+from signal_audit.data.adapters.arctic_shift import (
+    attention_store,
+    fetch_aggregates,
+    merge_aggregates,
+    read_aggregate_files,
+)
+from signal_audit.data.adapters.edgar import EdgarClient, fetch_8k_filings, load_edgar_documents
 from signal_audit.data.adapters.phrasebank import download_zip, read_subset, write_csv
 from signal_audit.data.adapters.prices import PriceCacheError, PriceSource, load_prices_cached
 from signal_audit.data.collector import collect_from_settings
 from signal_audit.data.market import MarketData
+from signal_audit.data.pit import PointInTimeStore
 from signal_audit.data.sanity import FAILING_KINDS, check_prices
 from signal_audit.data.synthetic import synthetic_market
-from signal_audit.data.universe import load_universe
+from signal_audit.data.universe import Universe, load_universe, load_universe_file
 from signal_audit.integrity import run_integrity
 from signal_audit.ledger import Ledger, LedgerError, OutcomeLog, coverage
 from signal_audit.ledger.ledger import prediction_deadline
@@ -53,6 +59,7 @@ from signal_audit.ledger.outcomes import (
     score_entries,
 )
 from signal_audit.sentiment.base import ModelUnavailable, SentimentModel
+from signal_audit.sentiment.cache import DiskCachedModel
 from signal_audit.sentiment.claude import DEFAULT_CLAUDE_MODEL, MODEL_CARDS, ClaudeModel
 from signal_audit.sentiment.eval import evaluate
 from signal_audit.sentiment.finbert import FinBertModel
@@ -63,9 +70,11 @@ from signal_audit.sessions import (
     last_completed_session,
     seconds_until_recordable,
 )
+from signal_audit.signals.attention import DEFAULT_WINDOW, RedditAttentionSignal
 from signal_audit.signals.base import Signal, align_scores
 from signal_audit.signals.examples import MentionSpikeSignal, MomentumSignal, RandomSignal
 from signal_audit.signals.planted import PeekAheadSignal
+from signal_audit.signals.sentiment import EdgarSentimentSignal
 from signal_audit.site.build import build_site, load_reports
 from signal_audit.site.readme import (
     DEFAULT_SITE_URL,
@@ -259,10 +268,8 @@ def audit(
     end = _iso_date(end, "--end")
     if start >= end:
         raise typer.BadParameter("--start must be before --end", param_hint="--start")
-    try:
-        tickers = load_universe(universe)
-    except ValueError as exc:
-        raise typer.BadParameter(str(exc), param_hint="--universe") from exc
+    members = _read_universe(universe)
+    tickers = members.tickers
 
     data, source, checks = _load_checked_prices(
         tickers, start, end, refresh=refresh, action="auditing"
@@ -278,8 +285,20 @@ def audit(
         universe=f"{universe.stem}: {', '.join(tickers)}",
         data_source=source.describe(),
         data_checks=checks,
+        survivorship=members.survivorship,
     )
+    _emit_report(report, out, f"{signal}_{universe.stem}")
 
+
+def _read_universe(path: Path) -> Universe:
+    try:
+        return load_universe_file(path)
+    except ValueError as exc:
+        raise typer.BadParameter(str(exc), param_hint="--universe") from exc
+
+
+def _emit_report(report: AuditReport, out: Path | None, stem: str) -> None:
+    """Print the summary and, with ``out``, write the report card as Markdown and JSON."""
     table = Table(title="Audit result")
     for column in _SUMMARY_COLUMNS:
         table.add_column(column)
@@ -290,12 +309,178 @@ def audit(
 
     if out is not None:
         out.mkdir(parents=True, exist_ok=True)
-        stem = f"{signal}_{universe.stem}"
         md_path = out / f"{stem}.md"
         json_path = out / f"{stem}.json"
         md_path.write_text(report.to_markdown(), encoding="utf-8")
         json_path.write_text(report.model_dump_json(indent=2), encoding="utf-8")
         console.print(f"\nReport card written to {md_path} and {json_path}")
+
+
+# Sentiment models for ``audit-text --source edgar``. Tests replace entries to
+# inject a fixture model.
+TEXT_MODELS: dict[str, Callable[[], SentimentModel]] = {"finbert": FinBertModel}
+TEXT_SOURCES = ("edgar", "reddit")
+ARCTIC_AGGREGATES = Path("data/aggregates/arctic_shift")
+
+
+@app.command("audit-text")
+def audit_text(
+    source: Annotated[str, typer.Option(help="Text source: edgar or reddit.")],
+    universe: Annotated[
+        Path,
+        typer.Option(
+            exists=True, dir_okay=False, help="Ticker file: one per line, # comments allowed."
+        ),
+    ],
+    start: Annotated[str, typer.Option(help="First date, YYYY-MM-DD.")],
+    end: Annotated[str, typer.Option(help="End date, YYYY-MM-DD (exclusive, as in yfinance).")],
+    top_k: Annotated[int, typer.Option(min=1, help="Tickers held each day.")] = 3,
+    permutations: Annotated[
+        int, typer.Option(min=1, help="Shuffles for the permutation test.")
+    ] = 500,
+    seed: Annotated[int, typer.Option(help="Seed for the permutation test.")] = 0,
+    n_trials: Annotated[
+        int, typer.Option(min=1, help="Variants of this signal tried, for the deflated Sharpe.")
+    ] = 1,
+    out: Annotated[Path | None, typer.Option(help="Directory to write the report card to.")] = None,
+    refresh: Annotated[
+        bool, typer.Option(help="Download prices again instead of using the cache.")
+    ] = False,
+    model: Annotated[str, typer.Option(help="edgar: sentiment model (finbert).")] = "finbert",
+    max_words: Annotated[
+        int, typer.Option(min=1, help="edgar: words per chunk a filing is scored in.")
+    ] = 300,
+    carry_sessions: Annotated[
+        int, typer.Option(min=0, help="edgar: sessions a filing keeps counting after its own.")
+    ] = 0,
+    halflife: Annotated[
+        float, typer.Option(min=0.01, help="edgar: half-life in sessions of a carried filing.")
+    ] = 1.0,
+    window: Annotated[
+        int, typer.Option(min=1, help="reddit: trailing sessions for normal attention.")
+    ] = DEFAULT_WINDOW,
+    subreddits: Annotated[
+        str | None,
+        typer.Option(help="reddit: subreddit set to use, e.g. stocks,investing (if several)."),
+    ] = None,
+    aggregates: Annotated[
+        Path, typer.Option(help="reddit: directory of Arctic Shift aggregates.")
+    ] = ARCTIC_AGGREGATES,
+) -> None:
+    """Audit a text signal (EDGAR 8-K sentiment or Reddit attention) built from local data.
+
+    Reads only what earlier commands cached: `make edgar-8k` (EDGAR filings) or
+    `make arctic-reddit` (Reddit aggregates). If that data or the model is
+    missing, prints SKIPPED with what to run first and exits 0.
+    """
+    if source not in TEXT_SOURCES:
+        raise typer.BadParameter(
+            f"allowed: {', '.join(TEXT_SOURCES)}; got {source!r}.", param_hint="--source"
+        )
+    if source == "edgar" and model not in TEXT_MODELS:
+        raise typer.BadParameter(
+            f"allowed: {', '.join(TEXT_MODELS)}; got {model!r}.", param_hint="--model"
+        )
+    start = _iso_date(start, "--start")
+    end = _iso_date(end, "--end")
+    if start >= end:
+        raise typer.BadParameter("--start must be before --end", param_hint="--start")
+    members = _read_universe(universe)
+    tickers = members.tickers
+    data_dir = get_settings().data_dir
+    fetch_hint = f"UNIVERSE={universe} START={start} END={end}"
+
+    signal: Signal
+    text_checks: list[str]
+    if source == "edgar":
+        loaded = load_edgar_documents(data_dir, tickers)
+        if loaded is not None and loaded.documents.empty and loaded.missing_text:
+            console.print(
+                f"[bold red]The EDGAR index lists {len(loaded.missing_text)} filings for this "
+                f"universe but none has its cached text under {data_dir}/edgar.[/bold red] "
+                f"The cache is incomplete; rerun `make edgar-8k {fetch_hint}`."
+            )
+            raise typer.Exit(code=1)
+        if loaded is None or loaded.documents.empty:
+            where = "no EDGAR cache index" if loaded is None else "no cached filings for it"
+            console.print(
+                f"SKIPPED: {where} under {data_dir}/edgar for this universe. "
+                f"Run `make edgar-8k {fetch_hint}` first (needs SEC_USER_AGENT)."
+            )
+            return
+        try:
+            instance = TEXT_MODELS[model]()
+        except ModelUnavailable as exc:
+            console.print(f"SKIPPED {model}: {exc.reason}")
+            return
+        cached = DiskCachedModel(instance, data_dir / "sentiment_scores")
+        signal = EdgarSentimentSignal(
+            cached, max_words=max_words, carry_sessions=carry_sessions, halflife=halflife
+        )
+        documents = PointInTimeStore(loaded.documents)
+        text_checks = loaded.describe()
+        data_source_note = f"SEC EDGAR 8-K filings (cached), scored by {instance.model_id}"
+    else:
+        files = read_aggregate_files(aggregates)
+        if not files:
+            console.print(
+                f"SKIPPED: no Arctic Shift aggregates in {aggregates}. Run `make arctic-reddit "
+                f"ARCTIC_UNIVERSE={universe} ARCTIC_START={start} ARCTIC_END={end}` first."
+            )
+            return
+        try:
+            merged = merge_aggregates(files, tickers, subreddits)
+        except ValueError as exc:
+            console.print(f"[bold red]Cannot use the Reddit aggregates:[/bold red] {exc}")
+            raise typer.Exit(code=1) from exc
+        in_range = merged.sessions[
+            (merged.sessions >= pd.Timestamp(start)) & (merged.sessions < pd.Timestamp(end))
+        ]
+        if len(in_range) == 0:
+            console.print(
+                f"SKIPPED: the aggregates in {aggregates} cover no complete session from "
+                f"{start} to {end}. Run `make arctic-reddit ARCTIC_UNIVERSE={universe} "
+                f"ARCTIC_START={start} ARCTIC_END={end}` first."
+            )
+            return
+        signal = RedditAttentionSignal(window=window)
+        documents = attention_store(merged)
+        text_checks = [
+            f"Reddit aggregates: r/{merged.subreddits.replace('-', ', r/')} "
+            f"from {len(merged.files)} file(s)",
+            f"Complete sessions covered in the audit period: {len(in_range)} "
+            f"({in_range[0]:%Y-%m-%d} to {in_range[-1]:%Y-%m-%d}); other sessions score NaN",
+        ]
+        data_source_note = "Arctic Shift Reddit archive (ticker-level aggregates)"
+
+    prices, price_source, checks = _load_checked_prices(
+        tickers, start, end, refresh=refresh, action="auditing"
+    )
+    data = MarketData(opens=prices.opens, closes=prices.closes, documents=documents)
+    if isinstance(signal, EdgarSentimentSignal):
+        signal.compute(data)  # scores every filing once; the audit reuses the scores
+        stats = signal.last_stats
+        assert stats is not None
+        text_checks.append(
+            f"Filings scored: {stats.scored}; failed: {stats.failed}; left out because "
+            f"accepted on or before the model's training cutoff: {stats.excluded_before_cutoff}"
+        )
+    for line in text_checks:
+        console.print(f"  {line}")
+
+    report = audit_signal(
+        signal,
+        data,
+        top_k=top_k,
+        n_trials=n_trials,
+        n_permutations=permutations,
+        seed=seed,
+        universe=f"{universe.stem}: {', '.join(tickers)}",
+        data_source=f"{price_source.describe()}; text: {data_source_note}",
+        data_checks=[*checks, *text_checks],
+        survivorship=members.survivorship,
+    )
+    _emit_report(report, out, f"{signal.name}_{universe.stem}")
 
 
 LEAK_SUITE_SEED = 7
@@ -990,7 +1175,8 @@ def arctic_fetch(
         f"rate_limited={stats.rate_limited} failed_requests={stats.failed_requests} "
         f"narrowed={stats.timeouts_narrowed} tie_overflows={stats.tie_overflows}\n"
         f"posts={result.posts} posts_with_ticker={result.posts_with_ticker} "
-        f"sessions_covered={result.sessions}\nwrote {result.path}"
+        f"sessions_covered={result.sessions}\n"
+        + (f"wrote {result.path}" if result.path else "incomplete fetch: no aggregate file written")
     )
     if stats.budget_exhausted:
         console.print("[yellow]Request budget used up: the range is incomplete.[/yellow]")

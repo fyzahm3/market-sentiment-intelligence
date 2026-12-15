@@ -10,7 +10,8 @@ import pandas as pd
 
 from signal_audit.data.market import MarketData
 from signal_audit.sentiment.base import Prediction, PredictionResult, SentimentModel
-from signal_audit.sessions import assign_sessions
+from signal_audit.sentiment.chunking import DEFAULT_MAX_WORDS, ChunkedModel
+from signal_audit.signals.text import daily_text_scores, document_positions
 
 
 @dataclass(frozen=True)
@@ -29,7 +30,9 @@ class SentimentSignal:
     A document counts toward the first session whose close is at or after its
     ``knowledge_time`` (the same rule as ``document_counts``), so a document
     that arrives after the close counts toward the next session. Cells with
-    fewer than ``min_docs`` scored documents are NaN.
+    fewer than ``min_docs`` scored documents are NaN. ``carry_sessions`` and
+    ``halflife`` let documents keep counting, with decaying weight, for that
+    many later sessions (see ``signals.text.daily_text_scores``).
 
     Model-cutoff guard: when the model declares a ``training_cutoff``,
     documents whose ``event_time`` falls on or before that date (UTC) are not
@@ -47,11 +50,19 @@ class SentimentSignal:
         min_docs: int = 1,
         name: str | None = None,
         text_column: str = "text",
+        carry_sessions: int = 0,
+        halflife: float = 1.0,
     ) -> None:
         if min_docs < 1:
             raise ValueError("min_docs must be at least 1")
+        if carry_sessions < 0:
+            raise ValueError("carry_sessions cannot be negative")
+        if halflife <= 0:
+            raise ValueError("halflife must be positive")
         self.model = model
         self.min_docs = min_docs
+        self.carry_sessions = carry_sessions
+        self.halflife = halflife
         self._name = name or f"sentiment_{model.name}"
         self.text_column = text_column
         self._cache: dict[str, PredictionResult] = {}
@@ -93,9 +104,9 @@ class SentimentSignal:
             excluded = int(before.sum())
             frame = frame[~before]
 
-        position = assign_sessions(frame["knowledge_time"], data.dates)
+        position = document_positions(frame, data.dates, "knowledge_time")
         keep = (position < len(data.dates)) & frame["ticker"].isin(data.tickers).to_numpy()
-        frame = frame[keep].assign(session=data.dates[position[keep]])
+        frame = frame[keep]
 
         results = self._predict([str(t) for t in frame[self.text_column]])
         scored = np.array([isinstance(r, Prediction) for r in results], dtype=bool)
@@ -109,8 +120,46 @@ class SentimentSignal:
         )
         if frame.empty:
             return empty
+        return daily_text_scores(
+            frame,
+            data.dates,
+            data.tickers,
+            value_column="value",
+            carry_sessions=self.carry_sessions,
+            halflife=self.halflife,
+            min_docs=self.min_docs,
+        )
 
-        grouped = frame.groupby(["session", "ticker"])["value"]
-        means = grouped.mean().unstack().reindex(index=data.dates, columns=data.tickers)
-        counts = grouped.size().unstack().reindex(index=data.dates, columns=data.tickers)
-        return means.where(counts.fillna(0) >= self.min_docs)
+
+class EdgarSentimentSignal(SentimentSignal):
+    """Sentiment of SEC 8-K filings, each scored in chunks and averaged.
+
+    The documents are EDGAR filings loaded by
+    ``data.adapters.edgar.load_edgar_documents`` (``knowledge_time`` is the
+    acceptance time). Each filing is split by ``sentiment.chunking.chunk_text``
+    into windows the model can read whole, and its score is the mean over
+    windows. Everything else, including the training-cutoff guard and the
+    model-cutoff check on the report card, is ``SentimentSignal``'s.
+
+    ``model`` is the real model (FinBERT by default in the CLI), optionally
+    wrapped in ``sentiment.cache.DiskCachedModel`` so reruns do not re-score.
+    """
+
+    def __init__(
+        self,
+        model: SentimentModel,
+        *,
+        max_words: int = DEFAULT_MAX_WORDS,
+        min_docs: int = 1,
+        carry_sessions: int = 0,
+        halflife: float = 1.0,
+        name: str | None = None,
+    ) -> None:
+        super().__init__(
+            ChunkedModel(model, max_words=max_words),
+            min_docs=min_docs,
+            name=name or f"edgar_sentiment_{model.name}",
+            text_column="text",
+            carry_sessions=carry_sessions,
+            halflife=halflife,
+        )

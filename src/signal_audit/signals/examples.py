@@ -9,6 +9,7 @@ import pandas as pd
 
 from signal_audit.data.market import MarketData
 from signal_audit.signals.base import Signal, document_counts, engagement_scores
+from signal_audit.signals.text import DocumentSentimentSignal
 
 
 @dataclass(frozen=True)
@@ -85,4 +86,10 @@ class OpenToCloseSignal:
 
 
 def honest_signals() -> list[Signal]:
-    return [MomentumSignal(), RandomSignal(), MentionSpikeSignal(), EngagementSignal()]
+    return [
+        MomentumSignal(),
+        RandomSignal(),
+        MentionSpikeSignal(),
+        EngagementSignal(),
+        DocumentSentimentSignal(),
+    ]

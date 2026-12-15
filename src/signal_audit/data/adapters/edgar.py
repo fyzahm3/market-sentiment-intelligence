@@ -515,3 +515,76 @@ def fetch_8k_filings(
     if rows:
         _write_index(data_dir, rows)
     return summary
+
+
+# --- reading the cache back -------------------------------------------------
+
+
+@dataclass(frozen=True)
+class EdgarDocuments:
+    """Cached 8-K filings for a universe, as point-in-time documents with text."""
+
+    documents: pd.DataFrame  # ticker, event_time, knowledge_time, accession, form, items, text
+    filings_in_index: int
+    missing_text: list[str]
+
+    def describe(self) -> list[str]:
+        frame = self.documents
+        amendments = int((frame["form"] == "8-K/A").sum()) if len(frame) else 0
+        lines = [
+            f"EDGAR 8-K filings for the universe in the cache index: {self.filings_in_index}",
+            f"Filings with cached text: {len(frame)} ({amendments} of them 8-K/A amendments)",
+            f"Filings without cached text (left out): {len(self.missing_text)}",
+        ]
+        if len(frame):
+            first = frame["knowledge_time"].min()
+            last = frame["knowledge_time"].max()
+            lines.append(f"Filings accepted {first:%Y-%m-%d} to {last:%Y-%m-%d}")
+        return lines
+
+
+def load_edgar_documents(data_dir: Path, tickers: Iterable[str]) -> EdgarDocuments | None:
+    """Filings for ``tickers`` from the cache written by ``fetch_8k_filings``.
+
+    Returns None when there is no index yet. Each filing's text is read from
+    the cache and checked against the SHA-256 recorded in the index; a mismatch
+    raises ``ValueError`` (the cache was changed after it was written). Filings
+    whose text file is missing are left out and listed in ``missing_text``.
+    """
+    path = index_path(data_dir)
+    if not path.exists():
+        return None
+    index = pd.read_parquet(path)
+    missing_columns = [c for c in INDEX_COLUMNS if c not in index.columns]
+    if missing_columns:
+        raise ValueError(f"{path}: missing columns {missing_columns}")
+    wanted = {t.upper() for t in tickers}
+    index = index[index["ticker"].isin(wanted)].reset_index(drop=True)
+    rows: list[dict[str, Any]] = []
+    missing: list[str] = []
+    for record in index.itertuples(index=False):
+        text_file = edgar_dir(data_dir) / "filings" / str(record.cik) / f"{record.accession}.txt"
+        if not text_file.exists():
+            missing.append(f"{record.ticker} {record.accession}")
+            continue
+        text = text_file.read_text(encoding="utf-8")
+        if hashlib.sha256(text.encode("utf-8")).hexdigest() != record.text_sha256:
+            raise ValueError(f"{text_file}: text does not match the SHA-256 in {path}")
+        rows.append(
+            {
+                "ticker": record.ticker,
+                "event_time": record.event_time,
+                "knowledge_time": record.knowledge_time,
+                "accession": record.accession,
+                "form": record.form,
+                "items": record.items,
+                "text": text,
+            }
+        )
+    frame = pd.DataFrame(
+        rows,
+        columns=["ticker", "event_time", "knowledge_time", "accession", "form", "items", "text"],
+    )
+    for column in ("event_time", "knowledge_time"):
+        frame[column] = pd.to_datetime(frame[column], utc=True)
+    return EdgarDocuments(documents=frame, filings_in_index=len(index), missing_text=missing)

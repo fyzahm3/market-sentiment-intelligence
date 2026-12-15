@@ -16,6 +16,7 @@ from signal_audit.data.adapters.edgar import (
     fetch_8k_filings,
     html_to_text,
     list_8k_filings,
+    load_edgar_documents,
     pad_cik,
     parse_acceptance,
     session_for_knowledge_time,
@@ -441,3 +442,27 @@ def test_range_uses_acceptance_date_not_filing_date() -> None:
     c = client(Site(block(rows)))
     found = list_8k_filings(c, "AAPL", "0000320193", dt.date(2024, 1, 1), dt.date(2024, 1, 31))
     assert [f.accession for f in found] == ["0000000001-24-000001"]
+
+
+def test_load_edgar_documents_reads_text_and_checks_hashes(tmp_path: Path) -> None:
+    assert load_edgar_documents(tmp_path, ["AAPL"]) is None
+    fetch_8k_filings(client(Site()), ["AAPL"], dt.date(2024, 1, 1), dt.date(2024, 12, 31), tmp_path)
+    loaded = load_edgar_documents(tmp_path, ["aapl", "MSFT"])
+    assert loaded is not None
+    frame = loaded.documents
+    assert len(frame) == loaded.filings_in_index == 2
+    assert set(frame["text"]) == {"Hello world"}
+    assert set(frame["form"]) == {"8-K", "8-K/A"}
+    assert str(frame["knowledge_time"].dt.tz) == "UTC"
+    assert (frame["knowledge_time"] == frame["event_time"]).all()
+    assert any("1 of them 8-K/A" in line for line in loaded.describe())
+    assert load_edgar_documents(tmp_path, ["MSFT"]).documents.empty  # type: ignore[union-attr]
+
+    texts = sorted((tmp_path / "edgar" / "filings").rglob("*.txt"))
+    texts[0].unlink()
+    partial = load_edgar_documents(tmp_path, ["AAPL"])
+    assert partial is not None and len(partial.documents) == 1
+    assert len(partial.missing_text) == 1
+    texts[1].write_text("edited", encoding="utf-8")
+    with pytest.raises(ValueError, match="does not match the SHA-256"):
+        load_edgar_documents(tmp_path, ["AAPL"])

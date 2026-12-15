@@ -14,6 +14,7 @@ import pandas as pd
 
 from signal_audit.data.market import MarketData
 from signal_audit.signals.base import Signal, document_counts, engagement_scores
+from signal_audit.signals.text import DocumentSentimentSignal, document_value_scores
 
 
 @dataclass(frozen=True)
@@ -100,6 +101,22 @@ class ArchivedEngagementSignal:
         return engagement_scores(data, snapshot="final")
 
 
+@dataclass(frozen=True)
+class EventDateSentimentSignal(DocumentSentimentSignal):
+    """Document sentiment put on the calendar day the document is dated.
+
+    Identical to ``DocumentSentimentSignal`` except that each document counts
+    on the New York date of its ``event_time`` instead of its decision session.
+    An 8-K accepted at 17:00 New York lands on that day, although the close
+    had passed; a post archived days later lands on the day it was written.
+    """
+
+    name: str = "leak_event_date_sentiment"
+
+    def compute(self, data: MarketData) -> pd.DataFrame:
+        return document_value_scores(self, data, by="event_date")
+
+
 def planted_leaks() -> list[Signal]:
     return [
         PeekAheadSignal(),
@@ -108,4 +125,5 @@ def planted_leaks() -> list[Signal]:
         BackfillSignal(),
         EventTimeBucketSignal(),
         ArchivedEngagementSignal(),
+        EventDateSentimentSignal(),
     ]

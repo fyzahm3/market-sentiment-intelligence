@@ -11,10 +11,12 @@ from signal_audit.audit.report import ModelCutoffSummary, Thresholds, Verdict, d
 from signal_audit.audit.runner import (
     CHECKS_NOT_RUN,
     ENGAGEMENT_VINTAGE_NOT_RUN,
+    SURVIVORSHIP_NOT_RUN,
     audit_signal,
     checks_not_run,
 )
 from signal_audit.data.market import MarketData
+from signal_audit.data.universe import Survivorship
 from signal_audit.signals.examples import MentionSpikeSignal, MomentumSignal, RandomSignal
 from signal_audit.signals.planted import PeekAheadSignal
 
@@ -233,3 +235,34 @@ def test_caveats_when_only_engagement_is_used(market: MarketData) -> None:
         opens=market.opens, closes=market.closes, documents=market.documents
     )
     assert checks_not_run(documents_only) == CHECKS_NOT_RUN
+
+
+@pytest.mark.parametrize(
+    ("survivorship", "phrase"),
+    [
+        (
+            Survivorship.UNKNOWN,
+            "Survivorship bias not controlled: the universe file does not declare",
+        ),
+        (Survivorship.CURRENT_CONSTITUENTS, "Survivorship bias not controlled: the universe is"),
+        (Survivorship.POINT_IN_TIME, "declares point-in-time membership"),
+    ],
+)
+def test_report_states_what_the_universe_declares_about_survivorship(
+    market: MarketData, survivorship: Survivorship, phrase: str
+) -> None:
+    prices_only = MarketData(opens=market.opens, closes=market.closes)
+    report = audit_signal(
+        MomentumSignal(), prices_only, n_permutations=20, survivorship=survivorship
+    )
+    notes = [item for item in report.checks_not_run if item.startswith("Survivorship")]
+    assert len(notes) == 1 and phrase in notes[0]
+    assert SURVIVORSHIP_NOT_RUN not in report.checks_not_run
+    assert phrase in report.to_markdown()
+
+
+def test_survivorship_not_controlled_unless_declared_point_in_time(market: MarketData) -> None:
+    for survivorship in Survivorship:
+        items = checks_not_run(market, survivorship=survivorship)
+        uncontrolled = any("Survivorship bias not controlled" in i for i in items)
+        assert uncontrolled == (survivorship is not Survivorship.POINT_IN_TIME)

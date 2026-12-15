@@ -1,5 +1,6 @@
 .PHONY: setup test lint fmt typecheck check demo leak-suite report-momentum report-momentum-6m \
-	ledger-record ledger-score ledger-verify site labelled-phrasebank eval-sentiment readme readme-check integrity report-power edgar-8k arctic-reddit
+	ledger-record ledger-score ledger-verify site labelled-phrasebank eval-sentiment readme readme-check integrity report-power edgar-8k arctic-reddit \
+	report-edgar-sentiment report-reddit-attention
 
 setup:
 	uv sync --all-extras
@@ -95,3 +96,12 @@ ARCTIC_END ?= 2024-01-09
 ARCTIC_MAX_REQUESTS ?= 200
 arctic-reddit:
 	uv run sigaudit arctic-fetch --subreddits $(SUBREDDITS) --universe $(ARCTIC_UNIVERSE) --start $(ARCTIC_START) --end $(ARCTIC_END) --max-requests $(ARCTIC_MAX_REQUESTS)
+
+# Audit a text signal from the local caches above (no text download; prices via
+# yfinance). Each prints SKIPPED and exits 0 if its cache or model is missing.
+# Not part of `make check`. Choose a universe with a `# survivorship:` header.
+report-edgar-sentiment:
+	uv run sigaudit audit-text --source edgar --universe $(UNIVERSE) --start $(START) --end $(END) --top-k 3 --permutations 500 --seed 0 --n-trials 1 --out reports
+
+report-reddit-attention:
+	uv run sigaudit audit-text --source reddit --universe $(ARCTIC_UNIVERSE) --start $(ARCTIC_START) --end $(ARCTIC_END) --top-k 3 --permutations 500 --seed 0 --n-trials 1 --out reports

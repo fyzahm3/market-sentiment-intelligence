@@ -39,7 +39,7 @@ def post(i: int, created: int, text: str = "plain words", author: str = "u1") ->
 
 
 class Server:
-    """Synthetic archive: honours after (inclusive), before (exclusive), limit, sort=asc."""
+    """Synthetic archive: after and before both exclusive (as checked live), limit, sort=asc."""
 
     def __init__(self, posts: list[dict[str, Any]]) -> None:
         self.posts = posts
@@ -49,7 +49,7 @@ class Server:
         q = dict(request.url.params)
         self.calls.append(q)
         rows = sorted(
-            (p for p in self.posts if int(q["after"]) <= p["created_utc"] < int(q["before"])),
+            (p for p in self.posts if int(q["after"]) < p["created_utc"] < int(q["before"])),
             key=lambda p: p["created_utc"],
         )
         return httpx.Response(200, json={"data": rows[: int(q["limit"])], "error": None})
@@ -323,3 +323,38 @@ def test_comments_off_by_default_and_counted_when_on(tmp_path: Path) -> None:
         include_comments=True,
     )
     assert on.aggregates["n_comments"].iloc[0] == 1
+
+
+def test_incomplete_fetch_writes_no_aggregate_file(tmp_path: Path) -> None:
+    # A partial file would be merged as complete and read missing posts as zero.
+    posts = [post(i, T0 + i, "$AAPL up") for i in range(500)]
+    result = fetch_aggregates(
+        ["stocks"],
+        UNIVERSE,
+        pd.Timestamp("2024-01-02", tz="UTC"),
+        pd.Timestamp("2024-01-03", tz="UTC"),
+        out_dir=tmp_path / "agg",
+        cache_dir=tmp_path / "cache",
+        client=client(Server(posts), max_requests=1),
+    )
+    assert result.stats.budget_exhausted
+    assert result.path is None
+    assert not list((tmp_path / "agg").glob("*.parquet")) if (tmp_path / "agg").exists() else True
+
+
+def test_after_is_exclusive_so_a_mixed_full_page_advances_without_loss() -> None:
+    # Live check 2026-12-15: after=X omits posts created at X. A full page that
+    # spans two seconds must not skip the rest of its last second.
+    posts = [post(i, T0 + 1) for i in range(95)] + [post(100 + i, T0 + 2) for i in range(50)]
+    api = client(Server(posts))
+    got = api.fetch_window("posts", "stocks", T0, T0 + 10)
+    assert len({str(p["id"]) for p in got}) == 145
+    assert api.stats.tie_overflows == 0
+
+
+def test_full_page_in_one_second_skips_only_that_second() -> None:
+    posts = [post(i, T0 + 1) for i in range(100)] + [post(500, T0 + 2)]
+    api = client(Server(posts))
+    got = api.fetch_window("posts", "stocks", T0, T0 + 10)
+    assert api.stats.tie_overflows == 1
+    assert "p500" in {str(p["id"]) for p in got}

@@ -916,3 +916,24 @@ def test_eval_has_no_caveat_for_an_unseen_labelled_set(
 
 def test_finbert_declares_phrasebank_as_training_data() -> None:
     assert "financial_phrasebank" in FinBertModel.trained_on
+
+
+def test_score_cache_is_keyed_by_the_model_cache_tag(tmp_path: Path) -> None:
+    from signal_audit.sentiment.cache import DiskCachedModel
+
+    first = KeywordFixtureModel()
+    first.cache_tag = "prompt-v1"  # type: ignore[attr-defined]
+    DiskCachedModel(first, tmp_path).predict(["beats estimates"])
+    second = KeywordFixtureModel()
+    second.cache_tag = "prompt-v2"  # type: ignore[attr-defined]
+    cached = DiskCachedModel(second, tmp_path)
+    cached.predict(["beats estimates"])
+    assert cached.hits == 0 and cached.misses == 1
+    assert len(list(tmp_path.glob("*.jsonl"))) == 2
+
+
+def test_claude_cache_tag_follows_the_prompt() -> None:
+    from signal_audit.sentiment import claude
+
+    assert len(claude.PROMPT_FINGERPRINT) == 12
+    assert claude.ClaudeModel.cache_tag.fget is not None  # type: ignore[attr-defined]
