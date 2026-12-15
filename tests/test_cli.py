@@ -498,3 +498,23 @@ def test_record_history_covers_every_price_signal_lookback() -> None:
         lookback = getattr(make(), "lookback", 0)
         needed = lookback * 7 // 5 + 30
         assert needed <= cli.RECORD_HISTORY_DAYS, name
+
+
+def test_ledger_wait_for_close_sleeps_until_ready(monkeypatch: pytest.MonkeyPatch) -> None:
+    slept: list[float] = []
+    monkeypatch.setattr(cli, "_sleep", slept.append)
+    _clock(monkeypatch, dt.datetime(2026, 12, 15, 17, 0, tzinfo=dt.UTC))
+    result = runner.invoke(app, ["ledger", "wait-for-close"])
+    assert result.exit_code == 0, result.output
+    assert slept == [285 * 60]
+
+
+def test_ledger_wait_for_close_does_not_wait_when_close_is_far(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    slept: list[float] = []
+    monkeypatch.setattr(cli, "_sleep", slept.append)
+    _clock(monkeypatch, dt.datetime(2026, 12, 15, 9, 0, tzinfo=dt.UTC))
+    result = runner.invoke(app, ["ledger", "wait-for-close"])
+    assert result.exit_code == 0, result.output
+    assert slept == []

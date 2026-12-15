@@ -57,7 +57,12 @@ from signal_audit.sentiment.claude import DEFAULT_CLAUDE_MODEL, MODEL_CARDS, Cla
 from signal_audit.sentiment.eval import evaluate
 from signal_audit.sentiment.finbert import FinBertModel
 from signal_audit.sentiment.labelled import load_labelled, sample_docs
-from signal_audit.sessions import NEW_YORK, is_session, last_completed_session
+from signal_audit.sessions import (
+    NEW_YORK,
+    is_session,
+    last_completed_session,
+    seconds_until_recordable,
+)
 from signal_audit.signals.base import Signal, align_scores
 from signal_audit.signals.examples import MentionSpikeSignal, MomentumSignal, RandomSignal
 from signal_audit.signals.planted import PeekAheadSignal
@@ -419,6 +424,42 @@ def _verified_ledger(path: Path) -> Ledger:
         console.print(f"[bold red]Ledger verification failed:[/bold red] {error}")
         raise typer.Exit(code=1) from error
     return ledger
+
+
+def _sleep(seconds: float) -> None:
+    """Sleep. Tests replace this."""
+    time.sleep(seconds)
+
+
+@ledger_app.command("wait-for-close")
+def ledger_wait_for_close(
+    max_wait_minutes: Annotated[
+        int, typer.Option(min=0, help="Wait only if the record window opens within this.")
+    ] = 330,
+    after_close_minutes: Annotated[
+        int, typer.Option(min=0, help="Minutes after the close before recording.")
+    ] = 45,
+) -> None:
+    """Sleep until today's session can be recorded, if that is soon.
+
+    GitHub runs scheduled jobs hours late or not at all, so the ledger job also
+    starts earlier in the day: a run that lands before the close waits here
+    (GitHub jobs may run for up to six hours) instead of finding nothing new.
+    Always exits 0; ``ledger record`` decides what, if anything, to record.
+    """
+    now = _now()
+    wait = seconds_until_recordable(
+        now,
+        after_close=dt.timedelta(minutes=after_close_minutes),
+        max_wait=dt.timedelta(minutes=max_wait_minutes),
+    )
+    if wait <= 0:
+        console.print("No wait: recording can proceed now.")
+        return
+    console.print(
+        f"Waiting {wait / 60:.0f} minutes for today's close (+{after_close_minutes} min)."
+    )
+    _sleep(wait)
 
 
 @ledger_app.command("record")

@@ -183,6 +183,30 @@ def last_completed_session(now: dt.datetime) -> dt.date:
     return calendar.sessions[pos].date()
 
 
+def seconds_until_recordable(
+    now: dt.datetime, *, after_close: dt.timedelta, max_wait: dt.timedelta
+) -> float:
+    """Seconds to wait before today's session can be recorded, or 0.
+
+    When ``now`` is on a session day before that day's close plus
+    ``after_close`` (time for the daily bar to be published), and that moment
+    is no more than ``max_wait`` away, return the wait. Otherwise return 0:
+    either today's session is already recordable, today is not a session, or
+    the close is too far off to wait for.
+    """
+    if now.tzinfo is None:
+        raise ValueError("now must be timezone-aware")
+    stamp = pd.Timestamp(now).tz_convert("UTC")
+    today = stamp.tz_convert(NEW_YORK).date()
+    if not is_session(today):
+        return 0.0
+    ready = session_close_utc(today) + pd.Timedelta(after_close)
+    wait = (ready - stamp).total_seconds()
+    if wait <= 0 or wait > max_wait.total_seconds():
+        return 0.0
+    return wait
+
+
 def assign_sessions(times: pd.Series, dates: pd.DatetimeIndex) -> npt.NDArray[np.intp]:
     """Map each UTC timestamp to the first session whose close is at or after it.
 

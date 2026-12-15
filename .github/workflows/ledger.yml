@@ -12,9 +12,18 @@ name: Ledger
 # night. `record` and `score` are idempotent: a run that finds the session already
 # recorded exits 0 without touching the network, so extra triggers are no-ops.
 # Minutes avoid :00, GitHub's busiest minute.
+#
+# The afternoon triggers exist because even nine post-close triggers can all be
+# dropped (none fired on Monday 2026-12-14). A run that starts before the close
+# waits for it (`ledger wait-for-close`, at most 330 minutes, within GitHub's
+# six-hour job limit) and then records. Public-repo Actions minutes are free.
 
 on:
   schedule:
+    # Afternoon UTC on weekdays: before the close, so these runs wait for it.
+    - cron: "17 16 * * 1-5"
+    - cron: "17 18 * * 1-5"
+    - cron: "17 20 * * 1-5"
     # 21:17 UTC is after the 16:00 New York close in both EST and EDT.
     # On a weekday holiday the last session is already recorded and nothing changes.
     - cron: "17 21 * * 1-5"
@@ -39,7 +48,8 @@ concurrency:
 jobs:
   ledger:
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    # Up to 330 minutes waiting for the close, plus the work itself.
+    timeout-minutes: 355
     steps:
       - uses: actions/checkout@v4
       - uses: astral-sh/setup-uv@v5
@@ -63,6 +73,9 @@ jobs:
             echo "${label:-session not identified}"
           }
           SH
+
+      - name: Wait for the close if it is near
+        run: uv run sigaudit ledger wait-for-close
 
       - name: Record predictions
         run: |

@@ -154,6 +154,10 @@ Thresholds live in one place (`audit/report.py`) and are printed on every report
 - `sigaudit ledger record` uses the latest completed session as `as_of`. It is
   idempotent per (signal, universe, `as_of`), and records nothing if the
   price data does not yet contain that session.
+- `sigaudit ledger wait-for-close` sleeps until 45 minutes after today's
+  close when that is at most 330 minutes away, otherwise returns at once. The
+  scheduled job runs it first, so afternoon triggers that GitHub starts before
+  the close still record that evening's session.
 - The file is committed to git by the scheduled job, so commit history is an
   independent timestamp.
 - Outcomes are written to a separate file; predictions are never edited.
