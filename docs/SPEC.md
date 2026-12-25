@@ -206,6 +206,12 @@ to see one.
 - `sigaudit power-study` writes `reports/power/power_study.json` and the
   markdown rendered from it. Every sentence in the markdown that depends on a
   result is generated from the numbers. Not part of `make check` (slow).
+- Low-turnover variant (`make report-power-low-turnover`): the same grid, seeds
+  and run counts with factor persistence 0.99 instead of 0.95, so the score
+  turns over less and the cost gates bind less. Both studies draw the same
+  shocks, so they compare run for run. The design was fixed before the run in
+  `docs/replications/power_low_turnover.md`. When a study's market differs from
+  the default, its markdown lists the differences and the resulting turnover.
 - `sigaudit integrity` re-renders the markdown, recomputes each run's verdict
   from its stored statistics, and recomputes every count, rate, interval, mean
   and the minimum detectable edge from the stored per-run results.

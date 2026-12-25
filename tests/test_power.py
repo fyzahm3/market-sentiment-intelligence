@@ -26,7 +26,7 @@ from signal_audit.audit.power import (
 )
 from signal_audit.audit.report import Verdict
 from signal_audit.cli import app
-from signal_audit.data.synthetic import factor_market
+from signal_audit.data.synthetic import FactorMarketParams, factor_market
 from signal_audit.integrity import check_power_studies, run_integrity
 from signal_audit.signals.base import align_scores
 from signal_audit.signals.examples import OpenToCloseSignal
@@ -254,6 +254,21 @@ def test_markdown_prose_follows_the_numbers(tiny_study: PowerStudy) -> None:
     assert "was not in this grid" in no_ref.to_markdown()
 
 
+def test_only_a_changed_market_adds_the_variant_section(tiny_study: PowerStudy) -> None:
+    assert "How this variant differs" not in tiny_study.to_markdown()
+    slow = run_power_study(_tiny_config(market=FactorMarketParams(persistence=0.99)))
+    text = slow.to_markdown()
+    assert "- `persistence`: 0.99 (default 0.95)" in text
+
+    def turnover(study: PowerStudy) -> float:
+        cell = study.cell(9, 0.0)
+        assert cell is not None
+        return float(np.mean([r.mean_daily_turnover for r in cell.runs]))
+
+    assert turnover(slow) < 0.7 * turnover(tiny_study)
+    assert f"- 9 tickers: {turnover(slow):.4f}" in text
+
+
 # --- integrity ---------------------------------------------------------------------
 
 
@@ -352,3 +367,21 @@ def test_cli_power_study_rejects_duplicate_grid_values(tmp_path: Path) -> None:
     result = runner.invoke(app, ["power-study", "--sizes", "9,9", "--out", str(tmp_path)])
     assert result.exit_code == 2
     assert not list(tmp_path.iterdir())
+
+
+def test_cli_power_study_variant_has_its_own_files(tmp_path: Path) -> None:
+    small = ["--runs", "1", "--permutations", "10", "--sessions", "200", "--sizes", "6"]
+    args = ["power-study", *small, "--ics", "0", "--workers", "1", "--out", str(tmp_path)]
+    result = runner.invoke(app, [*args, "--persistence", "0.99", "--name", "slow"])
+    assert result.exit_code == 0, result.output
+    assert sorted(p.name for p in tmp_path.iterdir()) == ["slow.json", "slow.md"]
+    study = PowerStudy.model_validate_json((tmp_path / "slow.json").read_text("utf-8"))
+    assert study.config.market.persistence == 0.99
+    assert check_power_studies(tmp_path).passed
+
+
+@pytest.mark.parametrize("bad", [["--persistence", "1"], ["--name", "../x"]])
+def test_cli_power_study_rejects_bad_variant_options(tmp_path: Path, bad: list[str]) -> None:
+    result = runner.invoke(app, ["power-study", *bad, "--out", str(tmp_path / "out")])
+    assert result.exit_code == 2
+    assert not (tmp_path / "out").exists()
