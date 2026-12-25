@@ -7,6 +7,7 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 import pytest
+from pydantic import ValidationError
 from typer.testing import CliRunner
 
 from signal_audit.audit.backtest import open_to_open_returns, rank_ic
@@ -174,6 +175,12 @@ def test_minimum_detectable_is_smallest_ic_at_target() -> None:
     assert minimum_detectable(cells, 0.8) == {"9": 0.02, "30": None}
 
 
+@pytest.mark.parametrize("grid", [{"universe_sizes": [9, 30, 9]}, {"planted_ics": [0.0, 0.1, 0.1]}])
+def test_config_rejects_duplicate_grid_values(grid: dict[str, list[float]]) -> None:
+    with pytest.raises(ValidationError, match="must be unique"):
+        PowerConfig.model_validate(grid)
+
+
 # --- the study --------------------------------------------------------------------
 
 
@@ -339,3 +346,9 @@ def test_cli_power_study_writes_json_and_markdown(tmp_path: Path) -> None:
 def test_cli_power_study_rejects_bad_grid(tmp_path: Path) -> None:
     result = runner.invoke(app, ["power-study", "--ics", "a,b", "--out", str(tmp_path)])
     assert result.exit_code != 0
+
+
+def test_cli_power_study_rejects_duplicate_grid_values(tmp_path: Path) -> None:
+    result = runner.invoke(app, ["power-study", "--sizes", "9,9", "--out", str(tmp_path)])
+    assert result.exit_code == 2
+    assert not list(tmp_path.iterdir())

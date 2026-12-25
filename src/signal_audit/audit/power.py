@@ -19,7 +19,7 @@ from collections.abc import Callable, Iterable, Iterator, Sequence
 from dataclasses import dataclass
 
 import numpy as np
-from pydantic import BaseModel
+from pydantic import BaseModel, field_validator
 
 from signal_audit.audit.backtest import rank_ic
 from signal_audit.audit.report import Thresholds, Verdict, decide_verdict
@@ -84,6 +84,14 @@ class PowerConfig(BaseModel):
     detection_target: float = 0.8
     market: FactorMarketParams = FactorMarketParams()
     thresholds: Thresholds = Thresholds()
+
+    @field_validator("universe_sizes", "planted_ics")
+    @classmethod
+    def _no_duplicates(cls, values: list[float]) -> list[float]:
+        # A repeated grid value would pool the same seeded runs twice into one cell.
+        if len(set(values)) != len(values):
+            raise ValueError(f"grid values must be unique, got {values}")
+        return values
 
     def cost_keys(self) -> list[str]:
         t = self.thresholds

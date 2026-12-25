@@ -2,6 +2,8 @@ from __future__ import annotations
 
 import datetime as dt
 import json
+import subprocess
+import sys
 from collections.abc import Sequence
 from pathlib import Path
 
@@ -710,3 +712,14 @@ def test_audit_text_fails_when_the_edgar_cache_lost_its_texts(
     result = runner.invoke(app, _text_args("edgar", universe_file))
     assert result.exit_code == 1, result.output
     assert "cached" in result.output and "incomplete" in " ".join(result.output.split())
+
+
+def test_running_the_module_registers_every_command() -> None:
+    # The __main__ guard must come after the last command, or later ones are missing.
+    result = subprocess.run(
+        [sys.executable, "-m", "signal_audit.cli", "site", "build", "--help"],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert result.returncode == 0, result.stderr
