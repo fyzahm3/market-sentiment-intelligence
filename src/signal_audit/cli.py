@@ -15,6 +15,7 @@ from typing import Annotated
 import numpy as np
 import pandas as pd
 import typer
+from pydantic import ValidationError
 from rich.console import Console
 from rich.table import Table
 
@@ -546,14 +547,19 @@ def power_study(
     """Measure how large a planted edge must be for the audit to report EDGE_SURVIVES."""
     if workers < 1:
         raise typer.BadParameter("--workers must be at least 1")
-    config = PowerConfig(
-        seed=seed,
-        runs=runs,
-        n_permutations=permutations,
-        n_sessions=sessions,
-        universe_sizes=[int(n) for n in _csv_numbers(sizes, "--sizes", int)],
-        planted_ics=_csv_numbers(ics, "--ics", float),
-    )
+    size_list = [int(n) for n in _csv_numbers(sizes, "--sizes", int)]
+    ic_list = _csv_numbers(ics, "--ics", float)
+    try:
+        config = PowerConfig(
+            seed=seed,
+            runs=runs,
+            n_permutations=permutations,
+            n_sessions=sessions,
+            universe_sizes=size_list,
+            planted_ics=ic_list,
+        )
+    except ValidationError as error:
+        raise typer.BadParameter("; ".join(e["msg"] for e in error.errors())) from error
     total = len(config.universe_sizes) * len(config.planted_ics) * config.runs
     console.print(
         f"[dim]Synthetic data with a planted edge. {total} audits on {workers} "
@@ -1189,10 +1195,6 @@ def arctic_fetch(
         raise typer.Exit(code=1)
 
 
-if __name__ == "__main__":
-    app()
-
-
 @site_app.command("build")
 def site_build(
     out: Annotated[Path, typer.Option(help="Output directory.")] = Path("_site"),
@@ -1308,3 +1310,7 @@ def integrity(
         console.print(f"[bold red]{len(failed)} of {len(results)} checks failed.[/bold red]")
         raise typer.Exit(code=1)
     console.print(f"All {len(results)} checks passed.")
+
+
+if __name__ == "__main__":
+    app()
