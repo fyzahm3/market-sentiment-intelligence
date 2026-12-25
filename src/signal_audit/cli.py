@@ -6,6 +6,7 @@ import datetime as dt
 import difflib
 import math
 import os
+import re
 import time
 from collections.abc import Callable
 from concurrent.futures import ProcessPoolExecutor
@@ -48,7 +49,7 @@ from signal_audit.data.collector import collect_from_settings
 from signal_audit.data.market import MarketData
 from signal_audit.data.pit import PointInTimeStore
 from signal_audit.data.sanity import FAILING_KINDS, check_prices
-from signal_audit.data.synthetic import synthetic_market
+from signal_audit.data.synthetic import FactorMarketParams, synthetic_market
 from signal_audit.data.universe import Universe, load_universe, load_universe_file
 from signal_audit.integrity import run_integrity
 from signal_audit.ledger import Ledger, LedgerError, OutcomeLog, coverage
@@ -540,13 +541,22 @@ def power_study(
     workers: Annotated[int, typer.Option(help="Worker processes; 1 runs in this process.")] = max(
         1, (os.cpu_count() or 2) - 1
     ),
-    out: Annotated[Path, typer.Option(help="Directory for power_study.json and .md.")] = Path(
+    out: Annotated[Path, typer.Option(help="Directory for the JSON and markdown.")] = Path(
         "reports/power"
     ),
+    persistence: Annotated[
+        float,
+        typer.Option(help="AR(1) persistence of the planted factor; higher means less turnover."),
+    ] = FactorMarketParams().persistence,
+    name: Annotated[
+        str, typer.Option(help="File name, without extension, of the two outputs.")
+    ] = "power_study",
 ) -> None:
     """Measure how large a planted edge must be for the audit to report EDGE_SURVIVES."""
     if workers < 1:
         raise typer.BadParameter("--workers must be at least 1")
+    if not re.fullmatch(r"\w+", name):
+        raise typer.BadParameter("--name must be letters, digits and underscores only")
     size_list = [int(n) for n in _csv_numbers(sizes, "--sizes", int)]
     ic_list = _csv_numbers(ics, "--ics", float)
     try:
@@ -557,6 +567,7 @@ def power_study(
             n_sessions=sessions,
             universe_sizes=size_list,
             planted_ics=ic_list,
+            market=FactorMarketParams(persistence=persistence),
         )
     except ValidationError as error:
         raise typer.BadParameter("; ".join(e["msg"] for e in error.errors())) from error
@@ -583,7 +594,7 @@ def power_study(
             )
 
     out.mkdir(parents=True, exist_ok=True)
-    json_path, md_path = out / "power_study.json", out / "power_study.md"
+    json_path, md_path = out / f"{name}.json", out / f"{name}.md"
     json_path.write_text(study.model_dump_json(indent=2), encoding="utf-8")
     md_path.write_text(study.to_markdown(), encoding="utf-8")
     console.print(f"Finished in {time.monotonic() - started:.0f}s.")

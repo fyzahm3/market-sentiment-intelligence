@@ -52,7 +52,7 @@ from __future__ import annotations
 
 import numpy as np
 import pandas as pd
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 from signal_audit.data.market import MarketData
 from signal_audit.data.pit import PointInTimeStore
@@ -344,7 +344,7 @@ class FactorMarketParams(BaseModel):
     idio_vol: float = 0.008
     beta_low: float = 0.8
     beta_high: float = 1.2
-    persistence: float = 0.95
+    persistence: float = Field(default=0.95, ge=0.0, lt=1.0)
     reveal_scale: float = 0.005
     start: str = "2000-01-03"
 

@@ -1,5 +1,5 @@
 .PHONY: setup test lint fmt typecheck check demo leak-suite report-momentum report-momentum-6m \
-	ledger-record ledger-score ledger-verify site labelled-phrasebank eval-sentiment readme readme-check integrity report-power edgar-8k arctic-reddit \
+	ledger-record ledger-score ledger-verify site labelled-phrasebank eval-sentiment readme readme-check integrity report-power report-power-low-turnover edgar-8k arctic-reddit \
 	report-edgar-sentiment report-reddit-attention
 
 setup:
@@ -38,6 +38,11 @@ report-momentum-6m:
 # not part of `make check`. Writes reports/power/power_study.{json,md}.
 report-power:
 	uv run sigaudit power-study --seed 0 --runs 30 --permutations 200 --sessions 6748 --sizes 9,30,100 --ics 0,0.005,0.01,0.02,0.03,0.05,0.075,0.1 --out reports/power
+
+# The same grid and seeds with a slower factor, so costs bind less. The design was
+# committed before the run (docs/replications/power_low_turnover.md). Slow.
+report-power-low-turnover:
+	uv run sigaudit power-study --seed 0 --runs 30 --permutations 200 --sessions 6748 --sizes 9,30,100 --ics 0,0.005,0.01,0.02,0.03,0.05,0.075,0.1 --persistence 0.99 --name power_study_low_turnover --out reports/power
 
 # The same commands the daily Ledger workflow runs (.github/workflows/ledger.yml).
 # They need network access and write to records/.

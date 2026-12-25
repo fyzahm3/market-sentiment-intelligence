@@ -393,6 +393,7 @@ class PowerStudy(BaseModel):
             "tickers, run), so every strength in a run sees the same noise and factor path",
             "- The full `audit_signal` pipeline ran on every run, leak test included",
             "",
+            *self._variant_lines(sizes),
             "## Results",
             "",
             "Detection means the verdict was EDGE_SURVIVES. Interval: Wilson 95%. "
@@ -451,6 +452,28 @@ class PowerStudy(BaseModel):
             "",
         ]
         return "\n".join(lines)
+
+    def _variant_lines(self, sizes: Sequence[int]) -> list[str]:
+        """What differs from the default market, and the turnover that results. Empty if nothing."""
+        defaults = FactorMarketParams().model_dump()
+        changed = {k: v for k, v in self.config.market.model_dump().items() if v != defaults[k]}
+        if not changed:
+            return []
+        lines = [
+            "## How this variant differs",
+            "",
+            "This study changes the synthetic market of the default power study:",
+            "",
+            *(f"- `{k}`: {v} (default {defaults[k]})" for k, v in changed.items()),
+            "",
+            "Mean daily turnover of the top-k portfolio, over all runs of each size. Costs are "
+            "charged on turnover, so this sets how hard the cost gates bind:",
+            "",
+        ]
+        for n in sizes:
+            turnover = _mean(r.mean_daily_turnover for c in self._size_cells(n) for r in c.runs)
+            lines.append(f"- {n} tickers: {turnover:.4f}")
+        return [*lines, ""]
 
     def _false_positive_lines(self, sizes: Sequence[int]) -> list[str]:
         lines = ["", "## False positives at zero edge", ""]
