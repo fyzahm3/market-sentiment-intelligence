@@ -47,3 +47,15 @@ make report-power-low-turnover
 ```
 
 Output: `reports/power/power_study_low_turnover.md` and its JSON.
+
+## Result
+
+Added in a later commit than the design above. With the slower factor the
+smallest planted IC detected in at least 80% of runs is lower than in the first
+study at every universe size, and the largest universe now detects a smaller
+edge than the other two. There were false positives at zero edge at two of the
+three sizes, where the first study had none; the counts and their intervals are
+in the report. The figures are in
+[reports/power/power_study_low_turnover.md](../../reports/power/power_study_low_turnover.md),
+produced by `make report-power-low-turnover`. As pre-registered, the grid was not
+changed after the result.
